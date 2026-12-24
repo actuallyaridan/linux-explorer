@@ -638,6 +638,12 @@ void MainWindow::buildActions()
     m_actOpenNewWindow = fileAction(tr("Open in new window"), [this] {
         openInNewWindow(selectedItems());
     });
+    m_actOpenLocation = fileAction(tr("Open file location"), [this] {
+        const QList<KFileItem> selection = selectedItems();
+        if (selection.isEmpty())
+            return;
+        openFileLocation(selection.constFirst());
+    });
     m_actOpenWith = fileAction(tr("Open with..."), [this] {
         FileOps::openWith(selectedItems(), this);
     });
@@ -3016,6 +3022,10 @@ void MainWindow::buildItemContextMenu(QMenu &menu,
     if (m_actOpenNewWindow->isEnabled() && !isTrashView())
         menu.addAction(m_actOpenNewWindow);
 
+    // Only a search result lives somewhere other than the folder on screen
+    if (Locations::isSearch(currentUrl()) && selection.size() == 1)
+        menu.addAction(m_actOpenLocation);
+
     const bool anyFiles = std::any_of(selection.cbegin(), selection.cend(),
                                       [](const KFileItem &item) { return !item.isDir(); });
     if (anyFiles) {
@@ -3259,6 +3269,22 @@ void MainWindow::selectOnArrival(const QList<QUrl> &urls)
     // Tried straight away too, a reveal for the folder already on screen having
     // nothing to wait for
     applyPendingSelection(!m_loading);
+}
+
+void MainWindow::openFileLocation(const KFileItem &item)
+{
+    // The search worker's own url only means something to the search, and
+    // the most local one is where the file really is
+    const QUrl file = item.mostLocalUrl();
+    const QUrl folder = file.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash);
+    if (!folder.isValid() || folder.isEmpty())
+        return;
+
+    // Set before navigating rather than through selectOnArrival, which tries
+    // straight away and would give up on the search still on screen
+    m_pendingSelection = {file};
+    m_pendingRename = false;
+    navigateTo(folder);
 }
 
 void MainWindow::applyPendingSelection(bool listingFinished)

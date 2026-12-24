@@ -67,6 +67,10 @@ public:
     // A reveal request usually arrives while the folder is still being read
     void selectOnArrival(const QList<QUrl> &urls);
 
+    // Win7's open file location, the search result's own folder with the
+    // file selected in it
+    void openFileLocation(const KFileItem &item);
+
     // Separates the browser windows from every dialog, so a decoration theme's
     // exception can name one without catching the other
     void setVisible(bool visible) override;
@@ -374,6 +378,7 @@ private:
     // disagree about a command's name or enabled state
     QAction *m_actOpen = nullptr;
     QAction *m_actOpenNewWindow = nullptr;
+    QAction *m_actOpenLocation = nullptr;
     QAction *m_actOpenWith = nullptr;
     QAction *m_actCut = nullptr;
     QAction *m_actCopy = nullptr;

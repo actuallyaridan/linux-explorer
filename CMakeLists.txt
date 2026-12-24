@@ -22,6 +22,8 @@ find_package(KF6CoreAddons REQUIRED)
 find_package(KF6Config REQUIRED)
 find_package(KF6WidgetsAddons REQUIRED)
 find_package(KF6WindowSystem REQUIRED)
+# The desktop's notification events, like the sound for an emptied trash
+find_package(KF6Notifications REQUIRED)
 # Solid knows a places entry's block device, which stands in for a drive letter
 find_package(KF6Solid REQUIRED)
 find_package(AeroQt REQUIRED)
@@ -130,6 +132,7 @@ target_link_libraries(explorer PRIVATE
     KF6::CoreAddons
     KF6::WidgetsAddons
     KF6::WindowSystem
+    KF6::Notifications
     KF6::Solid
     AeroQt
     Qt6::OpenGL

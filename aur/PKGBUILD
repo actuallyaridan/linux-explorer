@@ -13,7 +13,7 @@ arch=('x86_64')
 url="https://github.com/actuallyaridan/linux-explorer"
 license=('GPL-3.0-only')
 depends=('qt6-base' 'qt6-multimedia' 'kio' 'kcoreaddons' 'kconfig'
-         'kwidgetsaddons' 'kwindowsystem' 'solid' 'libaero-qt'
+         'kwidgetsaddons' 'kwindowsystem' 'knotifications' 'solid' 'libaero-qt'
          'libcups' 'openssl' 'zlib')
 optdepends=('kio-extras: real search, and archives that open as folders'
             'kio-admin: Open as Administrator'

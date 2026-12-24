@@ -20,6 +20,7 @@
 #include <KIO/WidgetsAskUserActionHandler>
 #include <KJobTrackerInterface>
 #include <KMessageBox>
+#include <KNotification>
 #include <KPropertiesDialog>
 #include <KService>
 #include <KTerminalLauncherJob>
@@ -28,6 +29,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
+#include <QDropEvent>
 #include <QMimeData>
 #include <QProcess>
 #include <QStandardPaths>
@@ -234,6 +236,20 @@ void emptyTrash(QWidget *window)
         reportFailures(job, window, translate("Error Deleting File or Folder"),
                        translate("The Recycle Bin could not be emptied."));
         showProgress(job, window, QString(), QString());
+
+        // The desktop's own trash event, the one Dolphin sends, so the
+        // empty trash sound plays and the popup shows if the user turned it
+        // on in the notification settings
+        QObject::connect(job, &KJob::result, [](KJob *finished) {
+            if (finished->error() != KJob::NoError)
+                return;
+            KNotification::event(QStringLiteral("Trash: emptied"),
+                                 translate("Recycle Bin Emptied"),
+                                 translate("The Recycle Bin was emptied."),
+                                 QStringLiteral("user-trash"),
+                                 KNotification::DefaultEvent,
+                                 QStringLiteral("plasma_workspace"));
+        });
     });
 }
 
@@ -563,6 +579,17 @@ void dropOn(QDropEvent *event, const QUrl &destination, QWidget *window)
 {
     if (!event || !destination.isValid())
         return;
+
+    // A folder let go of over itself is a cancelled drag, not a move into
+    // itself, so nothing happens, the way Win7 does it
+    const QList<QUrl> dropped = KUrlMimeData::urlsFromMimeData(event->mimeData());
+    const QUrl target = destination.adjusted(QUrl::StripTrailingSlash);
+    for (const QUrl &url : dropped) {
+        if (url.adjusted(QUrl::StripTrailingSlash) == target) {
+            event->ignore();
+            return;
+        }
+    }
 
     KIO::DropJob *job = KIO::drop(event, destination, KIO::HideProgressInfo);
     job->setUiDelegate(delegateFor(window));
