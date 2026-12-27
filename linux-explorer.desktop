@@ -14,10 +14,10 @@ Keywords=explorer;files;folders;browse;file manager;
 # and the taskbar shows nothing, so a slow cold start looks like a click that
 # did not register.
 StartupNotify=true
-# Qt derives WM_CLASS from the executable name. Naming it here is what lets the
-# taskbar group Explorer's windows under this entry rather than showing them as
-# an unrecognised application beside it.
-StartupWMClass=explorer
+# No StartupWMClass: Plasma's taskbar matches it against the program's name
+# before anything else, which would put the Control Panel and Linux Update's
+# windows on this button too. Explorer's windows find this entry by their
+# app id, linux-explorer, which is this file's name
 Actions=NewWindow;OpenHome;
 
 # The closest thing to a Win7 jump list: right-clicking the taskbar button or

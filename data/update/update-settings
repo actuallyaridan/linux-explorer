@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Run as root through pkexec (org.linuxexplorer.update.settings) when OK is
+# clicked on Linux Update's "Change settings". Writes the computer's part of
+# those settings: the mode and schedule the timer reads, who may install
+# updates, and whether CachyOS's own restart notification runs.
+#
+# Arguments: mode day hour flatpak allusers cachyhook
+#   mode       install, download, check or never
+#   day        0 for every day, 1 to 7 for Sunday to Saturday
+#   hour       0 to 23
+#   flatpak    on or off
+#   allusers   on or off
+#   cachyhook  on or off
+set -euo pipefail
+
+fail() {
+    echo "$1" >&2
+    exit 2
+}
+
+[ $# -eq 6 ] || fail "update-settings needs 6 arguments"
+mode="$1" day="$2" hour="$3" flatpak="$4" allusers="$5" cachyhook="$6"
+
+# Everything is checked before anything is written
+case "$mode" in install|download|check|never) ;; *) fail "Unknown mode: $mode" ;; esac
+[[ "$day" =~ ^[0-7]$ ]] || fail "Day must be 0 to 7"
+[[ "$hour" =~ ^([0-9]|1[0-9]|2[0-3])$ ]] || fail "Hour must be 0 to 23"
+for value in "$flatpak" "$allusers" "$cachyhook"; do
+    case "$value" in on|off) ;; *) fail "Expected on or off, got: $value" ;; esac
+done
+
+on_true() {
+    [ "$1" = on ] && echo true || echo false
+}
+
+# The settings the timer and Explorer read
+install -d -m 755 /etc/linux-explorer
+cat > /etc/linux-explorer/update.conf <<CONF
+# Written by Linux Update's "Change settings"
+[Updates]
+Mode=$mode
+Day=$day
+Hour=$hour
+Flatpak=$(on_true "$flatpak")
+# Explorer reads it here, as only root and polkit can read polkit's rules
+AllUsers=$(on_true "$allusers")
+CONF
+
+# When automatic updates run. systemd's calendar names the day first
+days=("" Sun Mon Tue Wed Thu Fri Sat)
+if [ "$day" = 0 ]; then
+    calendar="*-*-* $hour:00:00"
+else
+    calendar="${days[$day]} *-*-* $hour:00:00"
+fi
+install -d -m 755 /etc/systemd/system/linux-explorer-auto-update.timer.d
+cat > /etc/systemd/system/linux-explorer-auto-update.timer.d/schedule.conf <<UNIT
+# Written by Linux Update's "Change settings"
+[Timer]
+OnCalendar=
+OnCalendar=$calendar
+UNIT
+systemctl daemon-reload
+
+# Only the modes that download or install need the root timer. Checking for
+# updates is each user's own timer, which reads the mode itself
+case "$mode" in
+    install|download) systemctl enable --now linux-explorer-auto-update.timer ;;
+    *) systemctl disable --now linux-explorer-auto-update.timer ;;
+esac
+
+# "Allow all users to install updates on this computer". Only the action
+# that runs update-install, which can do nothing but a full upgrade
+rule=/etc/polkit-1/rules.d/50-linux-explorer-update.rules
+if [ "$allusers" = on ]; then
+    cat > "$rule" <<'RULE'
+// Written by Linux Update's "Allow all users to install updates on this computer"
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.linuxexplorer.update.install" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
+RULE
+    chmod 644 "$rule"
+else
+    rm -f "$rule"
+fi
+
+# CachyOS's "Reboot recommended!" notification. pacman skips a hook when
+# /etc/pacman.d/hooks has one of the same name, and /dev/null turns it off
+override=/etc/pacman.d/hooks/cachyos-reboot-required.hook
+if [ "$cachyhook" = off ]; then
+    install -d -m 755 /etc/pacman.d/hooks
+    ln -sfn /dev/null "$override"
+elif [ -L "$override" ] && [ "$(readlink "$override")" = /dev/null ]; then
+    rm -f "$override"
+fi
+
+exit 0

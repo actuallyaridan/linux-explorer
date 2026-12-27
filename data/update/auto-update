@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Run as root by linux-explorer-auto-update.timer, at the time chosen in
+# Linux Update's "Change settings". Downloads or installs the repository
+# updates, but holds back whenever doing it now could go wrong
+set -uo pipefail
+
+conf=/etc/linux-explorer/update.conf
+held=/run/linux-explorer/held-back
+
+setting() {
+    sed -n "s/^$1=//p" "$conf" 2>/dev/null | tail -n 1
+}
+
+mode="$(setting Mode)"
+
+case "$mode" in
+    install|download) ;;
+    *) exit 0 ;;
+esac
+
+rm -f "$held"
+hold_back() {
+    install -d -m 755 /run/linux-explorer
+    echo "$1" > "$held"
+    echo "Holding back: $1"
+    exit 0
+}
+
+# Never on battery: an update that stops halfway can leave the system unable to start
+if ! systemd-ac-power; then
+    hold_back "The computer is running on battery"
+fi
+
+# Someone is installing or removing software right now
+if [ -e /var/lib/pacman/db.lck ]; then
+    hold_back "Another program is installing software"
+fi
+
+# This also tells whether the package servers can be reached. A computer that
+# has just woken up starts this a few seconds before its network is back, and
+# 75 makes the service try again in a while. 2 means there is nothing to update
+updates="$(checkupdates 2>/dev/null)"
+case $? in
+    0) ;;
+    2) exit 0 ;;
+    *)
+        echo "The package servers can't be reached yet, trying again soon"
+        exit 75
+        ;;
+esac
+
+# Arch announces updates that need manual steps in its news. Anything posted
+# since the last full upgrade waits until someone has read it and updated by hand
+last_upgrade="$(grep -a 'starting full system upgrade' /var/log/pacman.log | tail -n 1 | grep -oP '^\[\K[^\]]+')"
+if [ -n "$last_upgrade" ]; then
+    news="$(curl -fsS --max-time 20 https://archlinux.org/feeds/news/ 2>/dev/null || true)"
+    newest="$(printf '%s' "$news" | grep -oP '<pubDate>\K[^<]+' | head -n 1)"
+    title="$(printf '%s' "$news" | grep -oP '<item><title>\K[^<]+' | head -n 1)"
+    if [ -n "$newest" ]; then
+        newest_epoch="$(date -d "$newest" +%s 2>/dev/null || echo 0)"
+        last_epoch="$(date -d "$last_upgrade" +%s 2>/dev/null || echo 0)"
+        if [ "$newest_epoch" -gt "$last_epoch" ]; then
+            hold_back "Arch Linux news to read first: $title"
+        fi
+    fi
+fi
+
+# AeroThemePlasma's compiled parts stop working when Plasma moves to a new
+# version, and building them again is an AUR build, which never runs on its
+# own. Such an update waits for Linux Update, which rebuilds them with it.
+# A new release of the same version doesn't count
+if [ "$mode" = install ] && pacman -Qq 2>/dev/null | grep -q '^aeroshell-'; then
+    plasma="$(printf '%s\n' "$updates" | awk '
+        $1 ~ /^(kwin|kwin-x11|libplasma|plasma-workspace|kdecoration)$/ {
+            from = $2; to = $4
+            sub(/-[^-]*$/, "", from); sub(/-[^-]*$/, "", to)
+            if (from != to) { print to; exit }
+        }')"
+    if [ -n "$plasma" ]; then
+        hold_back "Plasma $plasma needs AeroThemePlasma to be rebuilt, so install it from Linux Update"
+    fi
+fi
+
+if [ "$mode" = download ]; then
+    # Into pacman's cache without touching its databases, so nothing is
+    # left half updated. Installing later finds the packages already there
+    checkupdates -d >/dev/null || true
+    exit 0
+fi
+
+/usr/lib/linux-explorer/update-install
+
+exit 0

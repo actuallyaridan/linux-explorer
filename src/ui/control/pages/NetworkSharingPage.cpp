@@ -2,6 +2,7 @@
 #include "ui/control/Commands.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/Win7Ui.h"
+#include "ui/control/TaskLinks.h"
 
 #include <QScrollArea>
 #include <QLabel>
@@ -198,7 +199,11 @@ void NetworkSharingPage::addTask(QVBoxLayout *into, const QStringList &iconNames
     textCol->setContentsMargins(0, 0, 0, 0);
     textCol->setSpacing(1);
 
-    textCol->addWidget(Win7::wrappedLabel(title, /*link=*/true));
+    // Which problems are meant is only clear on this page
+    QString task = title;
+    if (title == QLatin1String("Troubleshoot problems"))
+        task = QStringLiteral("Troubleshoot my network");
+    textCol->addWidget(taskLink(title, task));
 
     auto *descLabel = Aero::label(description, 9, "#333333");
     descLabel->setWordWrap(true);
@@ -263,7 +268,7 @@ NetworkSharingPage::NetworkSharingPage(QScrollArea *sidebar, QWidget *parent)
     mapRow->addStretch(1);
 
     // "See full map" link, pinned to the top-right of the map row
-    mapRow->addWidget(Win7::wrappedLabel("See full map", /*link=*/true),
+    mapRow->addWidget(taskLink("See full map", "View network computers and devices"),
                       0, Qt::AlignTop);
 
     contentV->addLayout(mapRow);
@@ -276,7 +281,7 @@ NetworkSharingPage::NetworkSharingPage(QScrollArea *sidebar, QWidget *parent)
     auto addHeading = [&](const QString &text, const QString &trailingLink) {
         QWidget *trailing = nullptr;
         if (!trailingLink.isEmpty())
-            trailing = Win7::wrappedLabel(trailingLink, /*link=*/true);
+            trailing = taskLink(trailingLink, "Connect to a network");
         contentV->addLayout(
             Win7::sectionHeading(text, trailing, nullptr, Aero::Palette::Text));
         contentV->addSpacing(6);
@@ -311,7 +316,7 @@ NetworkSharingPage::NetworkSharingPage(QScrollArea *sidebar, QWidget *parent)
         .arg(QLatin1String(Aero::Palette::Text)));
     nameCol->addWidget(netName);
 
-    nameCol->addWidget(Win7::wrappedLabel("Public network", /*link=*/true));
+    nameCol->addWidget(taskLink("Public network", "Connect to a network"));
     activeRow->addLayout(nameCol);
 
     activeRow->addSpacing(20);
@@ -358,7 +363,7 @@ NetworkSharingPage::NetworkSharingPage(QScrollArea *sidebar, QWidget *parent)
     connIcon->setStyleSheet("background: transparent;");
     connH->addWidget(connIcon, 0, Qt::AlignVCenter);
 
-    connH->addWidget(Win7::wrappedLabel(info.connectionName, /*link=*/true),
+    connH->addWidget(taskLink(info.connectionName, "Connect to a network"),
                      0, Qt::AlignVCenter);
     connH->addStretch(1);
 

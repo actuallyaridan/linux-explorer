@@ -11,10 +11,15 @@
 class QListWidget;
 class QListWidgetItem;
 class QLabel;
+class QVBoxLayout;
 
 class DetailsPane;
 
 namespace ControlPanel {
+
+namespace Win7 {
+class ClickableWidget;
+}
 
 // The Windows-7 "Devices and Printers" shell folder, recreated as a Control
 // Panel page. Unlike the other detail pages it has no left navigation pane,
@@ -22,9 +27,10 @@ namespace ControlPanel {
 // Add a printer), a grouped icon view (Devices, Printers and Faxes), and a
 // details pane pinned to the bottom
 //
-// All data is real: hardware comes from the sysfs device scanner ported from
-// linux-devmgmt, and print queues come from CUPS. The scan runs on a worker
-// thread so navigating to the page never blocks the UI
+// All data is real: hardware comes from sysfs and print queues from CUPS. The
+// scan runs on a worker thread so navigating to the page never blocks the UI.
+// Drivers and everything else about a device belong to Linux Device Manager,
+// which has to be installed for this page to open
 class DevicesAndPrintersPage : public QWidget {
     Q_OBJECT
 public:
@@ -38,9 +44,17 @@ private:
     };
     static ScanResult runScan();
 
+    // A heading that folds the tiles below it
+    struct Group {
+        Win7::ClickableWidget *heading = nullptr;
+        QLabel                *title   = nullptr;
+        QListWidget           *list    = nullptr;
+    };
+    static Group addGroup(QVBoxLayout *layout);
+    static void fillGroup(const Group &group, const QString &title,
+                          const QVector<ShellDevice> &items, bool printers);
+
     void populate(const ScanResult &result);
-    void addTiles(QListWidget *list, const QVector<ShellDevice> &items,
-                  bool printers);
     void updateDetails(const ShellDevice *dev);
 
     // The device a tile stands for, or null for a tile out of step with the
@@ -50,11 +64,10 @@ private:
     void launchAddPrinter();
     void launchAddDevice();
 
-    QLabel      *m_devicesHeader  = nullptr;
-    QLabel      *m_printersHeader = nullptr;
-    QListWidget *m_devicesList    = nullptr;
-    QListWidget *m_printersList   = nullptr;
-    QLabel      *m_statusLabel    = nullptr;
+    Group   m_deviceGroup;
+    Group   m_printerGroup;
+    // Stands in for the groups until the scan is done
+    QLabel *m_statusLabel = nullptr;
 
     // Bottom details pane
     DetailsPane *m_details = nullptr;

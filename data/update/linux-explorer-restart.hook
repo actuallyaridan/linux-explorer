@@ -1,0 +1,22 @@
+# Linux Update: notes when an upgrade only takes effect after a restart, so
+# Explorer can ask for one. The script decides which packages really need it
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = amd-ucode
+Target = intel-ucode
+Target = linux
+Target = linux-*
+Target = nvidia*
+Target = lib32-nvidia-utils
+Target = mesa
+Target = systemd
+Target = systemd-libs
+Target = wayland
+Target = xorg-server
+
+[Action]
+Description = Checking whether a restart is needed...
+When = PostTransaction
+NeedsTargets
+Exec = /usr/lib/linux-explorer/restart-required

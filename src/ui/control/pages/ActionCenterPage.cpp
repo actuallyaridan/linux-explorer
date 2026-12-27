@@ -3,6 +3,7 @@
 #include "data/control/ConfFile.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/Win7Ui.h"
+#include "ui/control/TaskLinks.h"
 #include "data/control/Branding.h"
 
 #include <QScrollArea>
@@ -106,7 +107,11 @@ QWidget *ActionCenterPage::buildStatusRow(const QString &item,
     column->addWidget(desc);
 
     if (!link.isEmpty()) {
-        auto *linkLabel = wrappedLabel(link, /*link=*/true);
+        // This page says only "Change settings" of User Account Control
+        QString task = link;
+        if (link == QLatin1String("Change settings"))
+            task = QStringLiteral("Change User Account Control settings");
+        QLabel *linkLabel = taskLink(link, task);
         linkLabel->setContentsMargins(18, 0, 0, 0);
         column->addWidget(linkLabel);
     }
@@ -207,13 +212,15 @@ QWidget *ActionCenterPage::buildAlertBox(const QString &title,
     textCol->addWidget(titleLabel);
     textCol->addWidget(wrappedLabel(description));
     if (!link.isEmpty())
-        textCol->addWidget(wrappedLabel(link, /*link=*/true));
+        textCol->addWidget(taskLink(link));
     innerH->addLayout(textCol, 1);
 
     auto *button = new QPushButton(buttonText);
     button->setCursor(Qt::PointingHandCursor);
     button->setIcon(Aero::themeIcon({"preferences-system-backup", "document-save",
                                "drive-harddisk"}));
+    connect(button, &QPushButton::clicked, this,
+            [this]() { openTask(this, "Back up your computer"); });
     innerH->addWidget(button, 0, Qt::AlignVCenter);
 
     return frame;
@@ -239,7 +246,7 @@ QWidget *ActionCenterPage::buildBottomTask(
     auto *col = new QVBoxLayout;
     col->setContentsMargins(0, 2, 0, 0);
     col->setSpacing(2);
-    col->addWidget(wrappedLabel(title, /*link=*/true));
+    col->addWidget(taskLink(title));
     col->addWidget(wrappedLabel(description));
     row->addLayout(col, 1);
 

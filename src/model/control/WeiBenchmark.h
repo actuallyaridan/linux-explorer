@@ -57,6 +57,8 @@ public:
 
     // Start a fresh assessment
     void run();
+    // Stops after the current step, keeping the scores there were
+    void cancel();
     bool isRunning() const { return m_running; }
 
 signals:
@@ -86,6 +88,7 @@ private:
     enum class Phase { Idle, Cpu, Memory, Disk, Graphics, Gaming, Done };
     Phase m_phase = Phase::Idle;
     bool  m_running = false;
+    bool m_cancelled = false;
     WeiResult m_result;
     QFutureWatcher<double> *m_watcher = nullptr;
 };

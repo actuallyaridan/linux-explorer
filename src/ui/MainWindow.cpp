@@ -4,6 +4,8 @@
 #include "Branding.h"
 #include "ComputerModel.h"
 #include "ComputerView.h"
+#include "MessageBoxes.h"
+#include "ui/control/Commands.h"
 #include "ui/control/ControlPanelView.h"
 #include "ui/control/PageRegistry.h"
 #include "MenuEntries.h"
@@ -78,6 +80,8 @@
 #include <QWheelEvent>
 #include <QWindow>
 
+#include <QtGui/qpa/qplatformwindow_p.h>
+
 namespace {
 
 // The gap Win7 leaves between the navigation pane and the file list
@@ -127,6 +131,45 @@ QUrl locationForMode(const QUrl &url)
     if (mode == Settings::AppMode::ExplorerOnly && controlPanel)
         return Locations::computer();
     return url;
+}
+
+bool isDevicesAndPrinters(const QUrl &url)
+{
+    if (!Locations::isControlPanel(url))
+        return false;
+    const QString page = ControlPanel::PageRegistry::pathFor(
+        ControlPanel::PageId::DevicesPrinters);
+    return Locations::controlPanelPage(url) == page;
+}
+
+bool isEaseOfAccess(const QUrl &url)
+{
+    if (!Locations::isControlPanel(url))
+        return false;
+    const QString page = ControlPanel::PageRegistry::pathFor(
+        ControlPanel::PageId::EaseOfAccess);
+    return Locations::controlPanelPage(url) == page;
+}
+
+// Programs and Features, or the installed updates under it
+bool isPrograms(const QUrl &url)
+{
+    if (!Locations::isControlPanel(url))
+        return false;
+    const QString programs =
+        ControlPanel::PageRegistry::pathFor(ControlPanel::PageId::ProgramsFeatures);
+    return Locations::controlPanelPage(url).startsWith(programs);
+}
+
+// The Fonts page, or one of the fonts in it
+bool isFonts(const QUrl &url)
+{
+    if (!Locations::isControlPanel(url))
+        return false;
+    const QString fonts =
+        ControlPanel::PageRegistry::pathFor(ControlPanel::PageId::Fonts);
+    const QString page = Locations::controlPanelPage(url);
+    return page == fonts || page.startsWith(fonts + QLatin1Char('/'));
 }
 
 // Win7's address bar takes "Control Panel" typed as if it were a path, with
@@ -272,7 +315,7 @@ QList<MainWindow::Crumb> MainWindow::crumbsFor(const QUrl &url) const
             if (!walk.isEmpty())
                 walk += QLatin1Char('/');
             walk += segment;
-            crumbs.append({ControlPanel::View::displayName(segment),
+            crumbs.append({ControlPanel::View::displayName(walk),
                            Locations::controlPanel(walk)});
         }
         return crumbs;
@@ -576,10 +619,52 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
     showLocation(start);
 }
 
-// The window class a decoration theme matches on is the app id, which Qt reads
-// from the desktop file name as the toplevel is made, and that happens inside
-// this call rather than at construction, so the name is swapped around it and
-// put back for the dialogs
+namespace {
+
+// Asks KWin to put a window that is shown again back where it was. Without
+// it, Wayland gives every newly shown window a fresh place in the middle.
+// It goes through Qt's private interface, whose layout may change between
+// Qt versions, so it is only used on the version Explorer was built with
+void keepPlaceWhenShownAgain(QWidget *window)
+{
+    const QString built = QStringLiteral(QT_VERSION_STR).section(QLatin1Char('.'), 0, 1);
+    const QString running = QString::fromLatin1(qVersion()).section(QLatin1Char('.'), 0, 1);
+    if (built != running)
+        return;
+
+    window->winId();
+    QWindow *handle = window->windowHandle();
+    if (!handle)
+        return;
+    auto *wayland = handle->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+    if (!wayland)
+        return;
+
+    // Each window its own name, so KWin can tell them apart
+    static int nextId = 0;
+    QVariant id = window->property("_explorer_restore_id");
+    if (!id.isValid()) {
+        id = QString("window-%1").arg(++nextId);
+        window->setProperty("_explorer_restore_id", id);
+    }
+    wayland->setSessionRestoreId(id.toString());
+}
+
+} // namespace
+
+// The Control Panel shows as its own taskbar button, as in Win7, and the
+// window class a decoration theme matches on is this same app id. The
+// desktop file name gives it a matching .desktop file's name and icon
+QString MainWindow::taskbarAppId() const
+{
+    if (m_controlPanelLayout)
+        return QStringLiteral("linux-controlpanel");
+    return QStringLiteral("linux-explorer");
+}
+
+// Qt reads the app id from the desktop file name as the toplevel is made,
+// and that happens inside this call rather than at construction, so the
+// name is swapped around it and put back for the dialogs
 void MainWindow::setVisible(bool visible)
 {
     if (!visible) {
@@ -587,10 +672,25 @@ void MainWindow::setVisible(bool visible)
         return;
     }
 
+    keepPlaceWhenShownAgain(this);
+    m_shownAppId = taskbarAppId();
     const QString dialogs = QGuiApplication::desktopFileName();
-    QGuiApplication::setDesktopFileName(QStringLiteral("explorer"));
+    QGuiApplication::setDesktopFileName(m_shownAppId);
     QMainWindow::setVisible(true);
     QGuiApplication::setDesktopFileName(dialogs);
+}
+
+// A window's app id can only be given as it is shown, so moving to the other
+// taskbar button means hiding the window and showing it again. The restore
+// id brings it back in the same place, at the same size and state
+void MainWindow::switchTaskbarButton()
+{
+    // Not shown yet, which gives it the right one, or already there
+    if (!isVisible() || m_shownAppId == taskbarAppId())
+        return;
+    hide();
+    show();
+    activateWindow();
 }
 
 MainWindow::~MainWindow()
@@ -1251,6 +1351,7 @@ void MainWindow::buildNavigationBar()
     });
 
     connect(m_searchBox, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_controlPanelView->search(text);
         m_model->setNameFilter(text);
         updateDetailsPane();
         updateListMessage();
@@ -1295,6 +1396,19 @@ QIcon MainWindow::locationIcon(const QUrl &url) const
 {
     if (Locations::isComputer(url))
         return Aero::themeIcon({"computer", "computer-laptop"});
+    // The Control Panel pages Win7 gives an icon of their own up here
+    if (isDevicesAndPrinters(url))
+        return Aero::themeIcon({"printer", "preferences-system"});
+    if (isFonts(url))
+        return Aero::themeIcon({"preferences-desktop-font", "preferences-system"});
+    if (isEaseOfAccess(url)) {
+        return Aero::themeIcon({"preferences-desktop-accessibility",
+                                "preferences-system"});
+    }
+    if (isPrograms(url)) {
+        return Aero::themeIcon({"application-vnd.debian.binary-package",
+                                "preferences-system"});
+    }
     if (Locations::isControlPanel(url))
         return Aero::themeIcon({"preferences-system"});
     if (Locations::isSearch(url))
@@ -1336,6 +1450,9 @@ void MainWindow::setControlPanelLayout(bool controlPanel)
         setWindowIcon(Aero::themeIcon({"preferences-system"}));
     else
         setWindowIcon(QApplication::windowIcon());
+
+    // Once the new layout is in place, so it shows up already drawn
+    QTimer::singleShot(0, this, &MainWindow::switchTaskbarButton);
 }
 
 void MainWindow::clearPathLayout()
@@ -2308,9 +2425,11 @@ void MainWindow::showLocation(const QUrl &url)
     } else {
         m_searchBox->clear();
     }
-    // Neither has a folder to search
-    m_searchBox->setEnabled(!Locations::isComputer(url)
-                            && !Locations::isControlPanel(url));
+    // Neither has a folder to search, apart from the Control Panel's lists
+    bool searchable = !Locations::isComputer(url);
+    if (Locations::isControlPanel(url))
+        searchable = m_controlPanelView->canSearch();
+    m_searchBox->setEnabled(searchable);
 
     updateWindowTitle();
     updateDetailsPane();
@@ -2336,6 +2455,14 @@ void MainWindow::navigateTo(const QUrl &url)
         if (redirected)
             showModeNotice();
         return;   // no sound and no history entry for navigating nowhere
+    }
+
+    // Asked for on the way in, so the window stays on the page it is on
+    if (isDevicesAndPrinters(target) && !ControlPanel::deviceManagerInstalled()) {
+        MessageBoxes::showError(this, tr("Devices and Printers"),
+                                ControlPanel::kDeviceManagerNeeded,
+                                ControlPanel::kDeviceManagerHint);
+        return;
     }
 
     m_navSound.play();
@@ -2468,9 +2595,9 @@ void MainWindow::updateWindowTitle()
         label = crumbs.last().label;
     setWindowTitle(label);
 
-    // Win7's search box names the folder it will search, and on every Control
-    // Panel page the Control Panel as a whole
-    if (Locations::isControlPanel(currentUrl()))
+    // Win7's search box names the folder it will search, and on nearly every
+    // Control Panel page the Control Panel as a whole
+    if (Locations::isControlPanel(currentUrl()) && !m_controlPanelView->canSearch())
         m_searchBox->setPlaceholderText(tr("Search Control Panel"));
     else
         m_searchBox->setPlaceholderText(tr("Search %1").arg(label));
@@ -2480,7 +2607,8 @@ void MainWindow::startSearch()
 {
     const QString term = m_searchBox->text().trimmed();
     const QUrl folder = operationFolder();
-    if (term.isEmpty() || isComputerView() || !folder.isValid())
+    if (term.isEmpty() || isComputerView() || isControlPanelView()
+        || !folder.isValid())
         return;
 
     // With subfolder search off, Enter does nothing beyond what typing did

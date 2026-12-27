@@ -4,6 +4,8 @@
 #include "artwork.h"
 #include "text.h"
 
+#include <QPolygonF>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPixmap>
 
@@ -102,7 +104,9 @@ void MenuButton::paintEvent(QPaintEvent *)
     if (!m_showArrow)
         return;
 
-    const QPixmap arrow = arrowPixmap(Qt::DownArrow, m_normal, kArrowWidth);
+    // Navy beside the black text, as on Win7
+    const QColor arrowColor(0x1E, 0x39, 0x5B);
+    const QPixmap arrow = arrowPixmap(Qt::DownArrow, arrowColor, kArrowWidth);
     const QSizeF arrowSize = arrow.deviceIndependentSize();
     const qreal arrowX = kPadding + textWidth + kSpacing;
     const qreal arrowY = (height() - arrowSize.height()) / 2.0 + 1;
@@ -142,8 +146,56 @@ ChevronButton::ChevronButton(QWidget *parent)
                  QLatin1String(Palette::GlassPressed)));
 }
 
+void ChevronButton::setGrey()
+{
+    m_grey = true;
+    update();
+}
+
+void ChevronButton::paintGrey()
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const QRectF circle = QRectF(rect()).adjusted(1, 1, -1, -1);
+    p.setPen(QPen(QColor(0x84, 0x84, 0x84), 1));
+    p.setBrush(Qt::white);
+    p.drawEllipse(circle);
+
+    // The white left around this makes the ring inside the outline
+    const QRectF inner = circle.adjusted(1.5, 1.5, -1.5, -1.5);
+    QLinearGradient shade(inner.topLeft(), inner.bottomLeft());
+    shade.setColorAt(0.0, QColor(0xF6, 0xF6, 0xF6));
+    shade.setColorAt(1.0, QColor(0xC6, 0xC6, 0xC6));
+    p.setPen(Qt::NoPen);
+    p.setBrush(shade);
+    p.drawEllipse(inner);
+
+    // The tip points down when closed and up when open
+    double tip = 2.2;
+    if (isChecked())
+        tip = -2.2;
+    const QPointF middle = circle.center();
+    QPolygonF chevron;
+    chevron << middle + QPointF(-3.7, -tip * 0.8)
+            << middle + QPointF(0, tip)
+            << middle + QPointF(3.7, -tip * 0.8);
+
+    // White first, a little wider, which is the glow Win7 has around it
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 255, 255, 200), 4, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+    p.drawPolyline(chevron);
+    p.setPen(QPen(QColor(0x18, 0x18, 0x18), 2, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+    p.drawPolyline(chevron);
+}
+
 void ChevronButton::paintEvent(QPaintEvent *e)
 {
+    if (m_grey) {
+        paintGrey();
+        return;
+    }
+
     QToolButton::paintEvent(e);   // the stylesheet's round bevel
     QPainter p(this);
     const QPixmap arrow = arrowPixmap(isChecked() ? Qt::UpArrow : Qt::DownArrow,

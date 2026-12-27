@@ -1,13 +1,19 @@
 #include "ui/control/pages/SystemPage.h"
 #include "ui/control/Commands.h"
 #include "ui/control/IconHelper.h"
+#include "ui/control/ScoreBadge.h"
 #include "ui/control/Win7Ui.h"
 #include "data/control/Branding.h"
+#include "data/Settings.h"
+#include "ui/control/dialogs/ComputerNameDialog.h"
 #include "ui/control/dialogs/LinverConfigDialog.h"
+#include "model/control/ComputerName.h"
 #include "model/control/WeiBenchmark.h"
 
 #include <QEvent>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QRadialGradient>
 
 #include <QScrollArea>
 #include <QLabel>
@@ -19,10 +25,13 @@
 #include <QFile>
 #include <QTextStream>
 #include <QSysInfo>
-#include <QHostInfo>
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QtEndian>
 #include <QHash>
 #include <QRegularExpression>
 #include <cmath>
+#include <utility>
 #include "aero/palette.h"
 
 namespace ControlPanel {
@@ -102,6 +111,44 @@ static QString cpuInfoField(const QString &key)
             return line.mid(colon + 1).trimmed().toString();
     }
     return QString();
+}
+
+// A number like Win7's, "12345-678-9012345-67890", which stays the same for as
+// long as this installation does, and which no other has.
+//
+// It comes from the system's ID in /etc/machine-id, but isn't that ID: programs
+// tell computers apart by it, so it shouldn't be in screenshots. A keyed hash,
+// which is how systemd says to do it, can't be turned back into the ID
+static QString productId()
+{
+    QByteArray machineId;
+    for (const char *path : { "/etc/machine-id", "/var/lib/dbus/machine-id" }) {
+        QFile file(QString::fromLatin1(path));
+        if (file.open(QIODevice::ReadOnly))
+            machineId = file.readAll().trimmed();
+        if (!machineId.isEmpty())
+            break;
+    }
+    if (machineId.isEmpty())
+        machineId = QSysInfo::machineUniqueId();
+    if (machineId.isEmpty())
+        return QStringLiteral("Not available");
+
+    // Changing this text would change everyone's number
+    const QByteArray hash = QMessageAuthenticationCode::hash(
+        QByteArrayLiteral("linux-explorer product id"), machineId,
+        QCryptographicHash::Sha256);
+
+    QStringList groups;
+    int position = 0;
+    for (const int digits : { 5, 3, 7, 5 }) {
+        // Eight bytes for each group, of which it keeps the last digits
+        const quint64 number = qFromBigEndian<quint64>(hash.constData() + position);
+        position += int(sizeof(number));
+        groups << QString::number(number).rightJustified(digits, QLatin1Char('0'))
+                      .right(digits);
+    }
+    return groups.join(QLatin1Char('-'));
 }
 
 SystemPage::SysInfo SystemPage::gatherInfo()
@@ -198,35 +245,22 @@ SystemPage::SysInfo SystemPage::gatherInfo()
                        .arg(arch);
 
     // Identity
-    s.hostName = QHostInfo::localHostName();
-    if (s.hostName.isEmpty())
-        s.hostName = QSysInfo::machineHostName();
+    s.hostName = ComputerName::name();
+    s.description = ComputerName::description();
 
-    // The "Product ID" slot shows the real systemd machine-id, the stable,
-    // unique identifier for this OS installation (/etc/machine-id, with the
-    // legacy D-Bus path as a fallback)
-    for (const char *path : { "/etc/machine-id", "/var/lib/dbus/machine-id" }) {
-        QFile file(QString::fromLatin1(path));
-        if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            s.productId = QString::fromLatin1(file.readAll()).trimmed();
-            if (!s.productId.isEmpty())
-                break;
-        }
-    }
-    if (s.productId.isEmpty())
-        s.productId = QString::fromLatin1(QSysInfo::machineUniqueId());
+    s.productId = productId();
 
     return s;
 }
 
 // Clicking the "Rating" value navigates to the Linux Experience Index page;
-// clicking the distributor logo opens the branding-configuration dialog
+// clicking the logo opens the Control Panel's settings, in the mode that has them
 bool SystemPage::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::MouseButtonRelease) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::LeftButton) {
-            if (watched == m_ratingLabel) {
+            if (m_rating && watched->parent() == m_rating) {
                 emit performanceRequested();
                 return true;
             }
@@ -234,7 +268,7 @@ bool SystemPage::eventFilter(QObject *watched, QEvent *event)
                 const SysInfo info = gatherInfo();
                 LinverConfigDialog dlg(info.editionShort, this);
                 if (dlg.exec() == QDialog::Accepted)
-                    emit brandingChanged();
+                    emit reloadNeeded();
                 return true;
             }
         }
@@ -246,10 +280,11 @@ bool SystemPage::eventFilter(QObject *watched, QEvent *event)
 QList<SidebarLink> SystemPage::sidebarLinks()
 {
     return {
-        Nav::command("Device Manager", kDeviceManagerCmd),
-        Nav::plain("Remote settings"),
-        Nav::plain("System protection"),
-        Nav::plain("Advanced system settings"),
+        Nav::shielded(Nav::command("Device Manager", kDeviceManagerCmd)),
+        Nav::shielded(Nav::applet("Remote settings", "remote")),
+        Nav::shielded(Nav::applet("System protection", "protection")),
+        // Everything that has no page here is in KDE's own settings
+        Nav::shielded(Nav::command("Advanced system settings", { "systemsettings" })),
     };
 }
 
@@ -262,57 +297,94 @@ QList<SidebarLink> SystemPage::sidebarSeeAlso()
     };
 }
 
-// Layout helpers
-QLabel *SystemPage::addInfoRow(QGridLayout *grid, int row,
-                               const QString &label, const QString &value,
-                               const QString &trailing, bool valueIsLink)
+// Layout, all measured on Win7's page
+namespace {
+
+const QMargins PageMargins(23, 18, 11, 20);
+// What is in a section starts further in than its heading
+const int Indent = 20;
+// From there to the values, the same in every section
+const int ValueColumn = 150;
+const int RowHeight = 23;
+// The System section is a little tighter
+const int SystemRowHeight = 22;
+const int RatingRowHeight = 31;
+const int LogoSize = 132;
+// Links on the right end short of the line above them
+const int RightInset = 14;
+
+// A value that can be selected and copied
+QLabel *valueLabel(const QString &text)
 {
-    auto *lbl = new QLabel(label);
-    Aero::setPointSize(lbl, 9);
-    lbl->setStyleSheet("color: #333333; background: transparent;");
-    lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    grid->addWidget(lbl, row, 0, Qt::AlignLeft | Qt::AlignTop);
+    QLabel *label = Win7::wrappedLabel(text);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    return label;
+}
 
-    auto *val = new QLabel(value);
-    Aero::setPointSize(val, 9);
-    val->setWordWrap(true);
-    val->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    if (valueIsLink) {
-        val->setCursor(Qt::PointingHandCursor);
-        val->setStyleSheet(
-            QStringLiteral("QLabel { color: %1; background: transparent; }"
-            "QLabel:hover { color: %2; }")
-                .arg(QLatin1String(Aero::Palette::LinkText),
-                     QLatin1String(Aero::Palette::LinkHover)));
-    } else {
-        val->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
-    }
-    if (trailing.isEmpty()) {
-        grid->addWidget(val, row, 1, Qt::AlignTop);
-    } else {
-        // Keep the trailing text (e.g. the clock speed) right beside the value
-        // rather than pushed to the far-right column
-        auto *tr = new QLabel(trailing);
-        Aero::setPointSize(tr, 9);
-        tr->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
+// Widgets side by side, as wide as they need to be
+QWidget *sideBySide(const QList<QWidget *> &widgets, int spacing)
+{
+    auto *holder = new QWidget;
+    holder->setStyleSheet("background: transparent;");
+    auto *row = new QHBoxLayout(holder);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(spacing);
+    for (QWidget *widget : widgets)
+        row->addWidget(widget, 0, Qt::AlignVCenter);
+    row->addStretch(1);
+    return holder;
+}
 
-        // A word-wrap label would be squeezed to its widest word inside the
-        // HBox; keep the value on one line so the trailing text stays beside it
-        val->setWordWrap(false);
+QGridLayout *sectionGrid()
+{
+    auto *grid = new QGridLayout;
+    grid->setContentsMargins(Indent, 0, 0, 0);
+    grid->setSpacing(0);
+    grid->setColumnMinimumWidth(0, ValueColumn);
+    grid->setColumnStretch(1, 1);
+    return grid;
+}
 
-        auto *cell = new QWidget;
-        cell->setStyleSheet("background: transparent;");
-        auto *cellRow = new QHBoxLayout(cell);
-        cellRow->setContentsMargins(0, 0, 0, 0);
-        cellRow->setSpacing(18);
-        cellRow->addWidget(val, 0, Qt::AlignTop);
-        cellRow->addWidget(tr, 0, Qt::AlignTop);
-        cellRow->addStretch(1);
-        grid->addWidget(cell, row, 1, Qt::AlignTop);
-    }
-    return val;
+// Win7's logo at the given size, with its soft shadow to the lower right
+QPixmap orbWithShadow(int size, qreal ratio)
+{
+    // The picture has a transparent edge around the orb
+    const double orbPart = 0.862;
+    const double edge = 0.045;
+    const double picture = size / orbPart;
+    const int shadowRoom = 8;
+
+    QPixmap result(QSize(size + shadowRoom, size + shadowRoom) * ratio);
+    result.setDevicePixelRatio(ratio);
+    result.fill(Qt::transparent);
+    QPainter painter(&result);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+
+    const double radius = size / 2.0 + 5;
+    const QPointF center(size / 2.0 + 3, size / 2.0 + 3);
+    QRadialGradient shadow(center, radius);
+    shadow.setColorAt(0.88, QColor(0, 0, 0, 0x70));
+    shadow.setColorAt(1.00, QColor(0, 0, 0, 0x00));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(shadow);
+    painter.drawEllipse(center, radius, radius);
+
+    const QPixmap orb = Branding::windowsOrb(qRound(picture * ratio));
+    painter.drawPixmap(QRectF(-picture * edge, -picture * edge, picture, picture),
+                       orb, QRectF(orb.rect()));
+    return result;
+}
+
+} // namespace
+
+void SystemPage::addInfoRow(QGridLayout *grid, const QString &label, QWidget *value,
+                            int height)
+{
+    const int row = grid->rowCount();
+    grid->addWidget(Aero::label(label), row, 0, Qt::AlignLeft | Qt::AlignTop);
+    grid->addWidget(value, row, 1, Qt::AlignTop);
+    grid->setRowMinimumHeight(row, height);
 }
 
 // Page
@@ -322,143 +394,154 @@ SystemPage::SystemPage(QScrollArea *sidebar, QWidget *parent)
     const SysInfo info = gatherInfo();
 
     auto *contentV = Win7::pageScaffold(this, sidebar);
+    contentV->setContentsMargins(PageMargins);
+    new Win7::CornerHelpIcon(contentV);
 
-    // Page title
     contentV->addWidget(
         Win7::pageTitle("View basic information about your computer"));
-    contentV->addSpacing(18);
+    contentV->addSpacing(13);
 
-    // Section heading with an optional `trailing` widget (e.g. a "Change
-    // settings" link) pinned to the far right after the rule
-    auto addHeading = [&](const QString &text, QWidget *trailing = nullptr) {
-        contentV->addLayout(
-            Win7::sectionHeading(text, trailing, nullptr, Aero::Palette::Text));
-        contentV->addSpacing(6);
+    auto addHeading = [contentV](const QString &text, int spaceBelow) {
+        QHBoxLayout *heading =
+            Win7::sectionHeading(text, nullptr, nullptr, Aero::Palette::Text);
+        heading->setSpacing(4);
+        contentV->addLayout(heading);
+        contentV->addSpacing(spaceBelow);
     };
 
-    // Linux edition (with distro logo on the right)
-    addHeading(Branding::brand("Linux edition"));
+    // Linux edition, with the logo on the right
+    addHeading(Branding::brand("Linux edition"), 9);
 
     auto *editionRow = new QHBoxLayout;
-    editionRow->setContentsMargins(14, 0, 0, 0);
+    editionRow->setContentsMargins(Indent, 0, 0, 0);
     editionRow->setSpacing(0);
 
-    // Text wrapper kept separate so it can be top-anchored in the row. Adding
-    // the column layout directly would let the QHBoxLayout stretch it to the
-    // logo's 96px height, spreading the rows out as if vertically centred
-    auto *editionTextWrap = new QWidget;
-    editionTextWrap->setStyleSheet("background: transparent;");
-    auto *editionCol = new QVBoxLayout(editionTextWrap);
-    editionCol->setContentsMargins(0, 0, 0, 0);
-    // Match the row spacing used by the info grids
-    editionCol->setSpacing(7);
-
-    // Order: edition name, copyright, then version line at the bottom. All three
-    // follow the branding choice: the real distro identity, or fake Windows 7
-    editionCol->addWidget(Aero::label(
-        Branding::editionName(info.edition)));
-    editionCol->addWidget(Aero::label(
-        QString::fromUtf8("Copyright © %1  %2.  All rights reserved.")
-            .arg(Branding::copyrightYear())
-            .arg(Branding::copyrightHolder(info.vendor))));
+    // The edition's name, the copyright and the version, following the branding
+    // choice: the real distro, or Windows 7
+    auto *editionCol = new QVBoxLayout;
+    editionCol->setSpacing(0);
+    auto addEditionLine = [editionCol](const QString &text) {
+        QLabel *line = Aero::label(text);
+        line->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        line->setMinimumHeight(RowHeight);
+        editionCol->addWidget(line);
+    };
+    addEditionLine(Branding::editionName(info.edition));
+    addEditionLine(QStringLiteral("Copyright © %1 %2.  All rights reserved.")
+                       .arg(Branding::copyrightYear())
+                       .arg(Branding::copyrightHolder(info.vendor)));
     // Win7's service pack line, which for the real system is the kernel
     if (Branding::fakeBadgeActive())
-        editionCol->addWidget(Aero::label(QStringLiteral("Service Pack 1")));
+        addEditionLine(QStringLiteral("Service Pack 1"));
     else
-        editionCol->addWidget(Aero::label(info.kernel));
+        addEditionLine(info.kernel);
+    editionCol->addStretch(1);
+    editionRow->addLayout(editionCol, 1);
 
-    editionRow->addWidget(editionTextWrap, 1, Qt::AlignTop);
-
-    // Distro logo (or the fake Windows flag), mirroring the big edition badge in
-    // the reference. Clicking it opens the "Linver configuration" dialog
     m_logoLabel = new QLabel;
-    m_logoLabel->setFixedSize(96, 96);
     m_logoLabel->setStyleSheet("background: transparent;");
-    m_logoLabel->setCursor(Qt::PointingHandCursor);
-    m_logoLabel->setToolTip(QStringLiteral("Configure branding"));
+    m_logoLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    // Its shadow falls outside
+    m_logoLabel->setFixedSize(LogoSize + 8, LogoSize + 8);
     if (Branding::fakeBadgeActive()) {
-        // The orb-backed Windows 7 logo. The theme only draws the orb at <=48px
-        // (its 256px raster is the bare flag), so this upscales the 48px orb
-        m_logoLabel->setPixmap(Branding::windowsOrb(96));
+        m_logoLabel->setPixmap(orbWithShadow(LogoSize, devicePixelRatioF()));
     } else {
         m_logoLabel->setPixmap(Aero::themeIcon({ info.logoIcon.toUtf8().constData(),
                                            "distributor-logo", "start-here",
                                            "computer", "preferences-system" })
-                                   .pixmap(96, 96));
+                                   .pixmap(LogoSize, LogoSize));
     }
-    m_logoLabel->installEventFilter(this);
-    editionRow->addWidget(m_logoLabel, 0, Qt::AlignTop);
+    // Only a button in Control Panel only mode. Otherwise its settings are in
+    // Explorer's options, with the rest
+    if (Settings::appMode() == Settings::AppMode::ControlPanelOnly) {
+        m_logoLabel->setCursor(Qt::PointingHandCursor);
+        m_logoLabel->setToolTip(QStringLiteral("Control Panel Settings"));
+        m_logoLabel->installEventFilter(this);
+    }
+    // A little further down than the text
+    auto *logoCol = new QVBoxLayout;
+    logoCol->addSpacing(7);
+    logoCol->addWidget(m_logoLabel);
+    editionRow->addLayout(logoCol);
+    editionRow->addSpacing(5);
 
     contentV->addLayout(editionRow);
-    contentV->addSpacing(16);
+    contentV->addSpacing(13);
 
     // System
-    addHeading("System");
+    addHeading("System", 10);
+    auto *sysGrid = sectionGrid();
 
-    auto *sysGrid = new QGridLayout;
-    sysGrid->setContentsMargins(14, 0, 0, 0);
-    sysGrid->setHorizontalSpacing(16);
-    sysGrid->setVerticalSpacing(7);
-    sysGrid->setColumnStretch(1, 1);
-
-    int gridRow = 0;
-    // The rating reflects the cached Linux Experience Index, if one exists, and
-    // always links to the Performance Information and Tools page
+    // The rating is the last Linux Experience Index, if there is one, and
+    // always links to its page
     const WeiResult wei = WeiResult::load();
-    QString ratingText = Branding::brand("Linux Experience Index is not available");
+    QList<QWidget *> rating;
     if (wei.valid && wei.baseScore > 0.0) {
-        ratingText = QStringLiteral("%1   %2")
-                         .arg(wei.baseScore, 0, 'f', 1)
-                         .arg(Branding::brand("Linux Experience Index"));
+        auto *badge = new ScoreBadge(nullptr, ScoreBadge::Size::Small);
+        badge->setText(QString::number(wei.baseScore, 'f', 1));
+        rating << badge;
+        rating << Win7::link(Branding::brand("Linux Experience Index"));
+    } else {
+        rating << Win7::link(Branding::brand("Linux Experience Index is not available"));
     }
-    m_ratingLabel = addInfoRow(sysGrid, gridRow++, "Rating:", ratingText,
-                               QString(), /*valueIsLink=*/true);
-    m_ratingLabel->installEventFilter(this);
-    addInfoRow(sysGrid, gridRow++, "Processor:", info.processor, info.clock);
-    addInfoRow(sysGrid, gridRow++, "Installed memory (RAM):", info.memory);
-    addInfoRow(sysGrid, gridRow++, "System type:", info.systemType);
-    addInfoRow(sysGrid, gridRow++, "Pen and Touch:",
-               "No Pen or Touch Input is available for this Display");
+    m_rating = sideBySide(rating, 3);
+    for (QWidget *part : std::as_const(rating)) {
+        part->setCursor(Qt::PointingHandCursor);
+        part->installEventFilter(this);
+    }
+    addInfoRow(sysGrid, "Rating:", m_rating, RatingRowHeight);
 
+    // One line, so the clock speed stays beside the name
+    QLabel *processor = valueLabel(info.processor);
+    processor->setWordWrap(false);
+    addInfoRow(sysGrid, "Processor:",
+               sideBySide({ processor, valueLabel(info.clock) }, 40), SystemRowHeight);
+    addInfoRow(sysGrid, "Installed memory (RAM):", valueLabel(info.memory),
+               SystemRowHeight);
+    addInfoRow(sysGrid, "System type:", valueLabel(info.systemType), SystemRowHeight);
+    addInfoRow(sysGrid, "Pen and Touch:",
+               valueLabel("No Pen or Touch Input is available for this Display"),
+               SystemRowHeight);
     contentV->addLayout(sysGrid);
-    contentV->addSpacing(16);
+    contentV->addSpacing(10);
 
     // Computer name, domain, and workgroup settings
-    addHeading("Computer name, domain, and workgroup settings");
+    addHeading("Computer name, domain, and workgroup settings", 9);
+    auto *nameGrid = sectionGrid();
+    addInfoRow(nameGrid, "Computer name:", valueLabel(info.hostName), RowHeight);
+    addInfoRow(nameGrid, "Full computer name:", valueLabel(info.hostName), RowHeight);
+    addInfoRow(nameGrid, "Computer description:", valueLabel(info.description), RowHeight);
+    addInfoRow(nameGrid, "Workgroup:", valueLabel("WORKGROUP"), RowHeight);
 
-    auto *nameGrid = new QGridLayout;
-    nameGrid->setContentsMargins(14, 0, 0, 0);
-    nameGrid->setHorizontalSpacing(16);
-    nameGrid->setVerticalSpacing(7);
-    nameGrid->setColumnStretch(1, 1);
-
-    gridRow = 0;
-    addInfoRow(nameGrid, gridRow++, "Computer name:", info.hostName);
-    addInfoRow(nameGrid, gridRow++, "Full computer name:", info.hostName);
-    addInfoRow(nameGrid, gridRow++, "Computer description:", QString());
-    addInfoRow(nameGrid, gridRow++, "Workgroup:", "WORKGROUP");
-
-    // "Change settings" sits at the right edge, on the "Computer name:" row
-    nameGrid->addWidget(Win7::wrappedLabel("Change settings", /*link=*/true),
-                        0, 2, Qt::AlignRight | Qt::AlignVCenter);
-
+    // On the first row, at the right edge
+    auto *shield = new QLabel;
+    shield->setPixmap(Win7::uacShieldIcon().pixmap(16, 16));
+    shield->setStyleSheet("background: transparent;");
+    Aero::LinkLabel *changeLink = Win7::link("Change settings");
+    connect(changeLink, &Aero::LinkLabel::clicked, this, [this]() {
+        ComputerNameDialog dialog(this);
+        if (dialog.exec() == QDialog::Accepted)
+            emit reloadNeeded();
+    }, Qt::QueuedConnection);
+    QWidget *change = sideBySide({ shield, changeLink }, 0);
+    change->layout()->setContentsMargins(0, 0, RightInset, 0);
+    nameGrid->addWidget(change, 1, 2, Qt::AlignRight | Qt::AlignTop);
     contentV->addLayout(nameGrid);
-    contentV->addSpacing(16);
+    contentV->addSpacing(10);
 
     // Linux activation
-    addHeading(Branding::brand("Linux activation"));
-
-    auto *actGrid = new QGridLayout;
-    actGrid->setContentsMargins(14, 0, 0, 0);
-    actGrid->setHorizontalSpacing(16);
-    actGrid->setVerticalSpacing(7);
-    actGrid->setColumnStretch(1, 1);
-
-    actGrid->addWidget(Aero::label(Branding::brand("Linux is activated")),
-                       0, 0, 1, 2);
-    addInfoRow(actGrid, 1, "Product ID:", info.productId);
-
-    contentV->addLayout(actGrid);
+    addHeading(Branding::brand("Linux activation"), 9);
+    auto *activation = new QVBoxLayout;
+    activation->setContentsMargins(Indent, 0, 0, 0);
+    activation->setSpacing(0);
+    QLabel *activated = Aero::label(Branding::brand("Linux is activated"));
+    activated->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    activated->setMinimumHeight(RowHeight);
+    activation->addWidget(activated);
+    // The number follows its label here, instead of being in the column
+    activation->addWidget(
+        sideBySide({ Aero::label("Product ID:"), valueLabel(info.productId) }, 4));
+    contentV->addLayout(activation);
 
     contentV->addStretch(1);
 }

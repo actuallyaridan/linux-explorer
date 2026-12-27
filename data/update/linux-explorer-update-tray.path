@@ -1,0 +1,14 @@
+[Unit]
+Description=Show Linux Update in the tray while it installs updates or a restart is pending
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Path]
+# A restart is needed to finish installing updates
+PathExists=/run/reboot-required
+# An install writes its log: from Explorer, or automatically at night
+PathModified=/run/linux-update/log
+PathModified=%t/linux-update-aur/log
+
+[Install]
+WantedBy=graphical-session.target

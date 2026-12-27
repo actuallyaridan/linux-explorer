@@ -7,25 +7,20 @@ namespace ControlPanel {
 
 struct Device {
     QString name;
-    QString status;
     QString manufacturer;
-    QString driver;
-    QString driverVersion;
-    QString driverDate;
-    QString driverAuthor;
     QString location;
+    // Empty for a device that looks like the rest of its category
     QString iconName;
-    bool disabled = false;
-    bool isDkms = false;
-    QString rawLocation;
-    QString sysfsPciPath;
-    QString btAddress;
-    bool noDriverNeeded = false;
+    // The same for every part of one physical device, a keyboard often showing
+    // up as several keyboards and a mouse. Empty when that is not known
+    QString physicalId;
+    // Its entry in /sys/bus/usb/devices, or its receiver's, such as "1-10".
+    // Empty when not on USB
+    QString usbEntry;
 };
 
 struct DeviceCategory {
     QString name;
-    QString iconName;
     QVector<Device> devices;
 };
 

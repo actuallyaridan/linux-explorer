@@ -8,11 +8,12 @@
 class QScrollArea;
 class QLabel;
 class QPushButton;
-class QDialog;
-class QProgressBar;
 class QFrame;
 
 namespace ControlPanel {
+
+class AssessmentDialog;
+class ScoreBadge;
 
 // "Performance Information and Tools", the Linux Experience Index screen, a
 // faithful take on the Windows 7 WEI page. Shows the five component subscores,
@@ -47,16 +48,16 @@ private:
     QLabel          *m_subHeader   = nullptr;
     // "Base score" column header
     QLabel          *m_baseHeader  = nullptr;
-    // Shaded panel behind score cols
-    QFrame          *m_shade       = nullptr;
+    // In front of the "View and print" and "Re-run" links, hidden with them
+    QLabel          *m_detailIcon  = nullptr;
+    QLabel          *m_rerunIcon   = nullptr;
     // Holds the glossy badge + caption
     QFrame          *m_basePanel   = nullptr;
     // Glossy blue base-score badge
-    QFrame          *m_badge       = nullptr;
+    ScoreBadge      *m_badge       = nullptr;
     QLabel          *m_baseCaption = nullptr;
     // Processor, Memory, Graphics, Gaming, Disk
     QLabel          *m_subscore[5] = {};
-    QLabel          *m_baseBig     = nullptr;
 
     // "View and print detailed…"
     QLabel          *m_detailToggle= nullptr;
@@ -69,11 +70,7 @@ private:
     QLabel          *m_rerunLink   = nullptr;
 
     // "Assessing…" progress window
-    QDialog         *m_dlg      = nullptr;
-    // Bold phase title in the header band
-    QLabel          *m_dlgTitle = nullptr;
-    QProgressBar    *m_dlgBar   = nullptr;
-    bool             m_canceled = false;
+    AssessmentDialog *m_dlg     = nullptr;
 };
 
 } // namespace ControlPanel

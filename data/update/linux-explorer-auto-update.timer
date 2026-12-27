@@ -1,0 +1,12 @@
+[Unit]
+Description=Linux Update automatic updates
+
+[Timer]
+# Replaced by the time chosen in Linux Update's "Change settings"
+OnCalendar=*-*-* 03:00:00
+# A computer that was off at that time catches up when it starts
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

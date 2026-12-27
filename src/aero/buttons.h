@@ -60,8 +60,16 @@ class ChevronButton : public QToolButton {
 public:
     explicit ChevronButton(QWidget *parent = nullptr);
 
+    // Win7's grey circle with a thick black chevron, instead of the blue glass
+    void setGrey();
+
 protected:
     void paintEvent(QPaintEvent *e) override;
+
+private:
+    void paintGrey();
+
+    bool m_grey = false;
 };
 
 } // namespace Aero

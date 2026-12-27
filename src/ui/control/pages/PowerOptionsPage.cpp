@@ -1,5 +1,6 @@
 #include "ui/control/pages/PowerOptionsPage.h"
 #include "ui/control/Win7Ui.h"
+#include "ui/control/TaskLinks.h"
 
 #include <QScrollArea>
 #include <QLabel>
@@ -144,8 +145,7 @@ PowerOptionsPage::PowerOptionsPage(QScrollArea *sidebar, QWidget *parent)
     contentV->addSpacing(10);
 
     // Intro paragraph with the trailing "Tell me more…" link. A real <a> gives
-    // the underlined, palette-coloured link Windows shows; it's informational
-    // only, so it points nowhere
+    // the underlined, palette-coloured link Windows shows
     auto *intro = new QLabel(
         "Power plans can help you maximize your computer's performance or "
         "conserve energy. Make a plan active by selecting it, or choose a plan "
@@ -154,6 +154,8 @@ PowerOptionsPage::PowerOptionsPage(QScrollArea *sidebar, QWidget *parent)
     Aero::setPointSize(intro, 9);
     intro->setWordWrap(true);
     intro->setOpenExternalLinks(false);
+    connect(intro, &QLabel::linkActivated, this,
+            [this]() { openTask(this, "Tell me more about power plans"); });
     intro->setTextInteractionFlags(Qt::TextBrowserInteraction);
     {
         QPalette pal = intro->palette();
@@ -377,14 +379,8 @@ QWidget *PowerOptionsPage::buildPlanRow(const Plan &plan)
     nameLine->addWidget(name, 0, Qt::AlignVCenter);
     nameLine->addStretch(1);
 
-    auto *change = new QLabel("Change plan settings");
-    Aero::setPointSize(change, 9);
-    change->setCursor(Qt::PointingHandCursor);
-    change->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; background: transparent; }"
-        "QLabel:hover { color: %2; }")
-            .arg(QLatin1String(Aero::Palette::LinkText),
-                 QLatin1String(Aero::Palette::LinkHover)));
+    QLabel *change = taskLink("Change plan settings", "Change power-saving settings");
+    change->setWordWrap(false);
     nameLine->addWidget(change, 0, Qt::AlignVCenter);
 
     textV->addLayout(nameLine);

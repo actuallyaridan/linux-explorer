@@ -19,6 +19,8 @@ const QList<Entry> &table()
         { PageId::LinuxUpdate,      QStringLiteral("System and Security/Linux Update") },
         { PageId::SelectUpdates,
           QStringLiteral("System and Security/Linux Update/Select updates to install") },
+        { PageId::UpdateSettings,
+          QStringLiteral("System and Security/Linux Update/Change settings") },
         { PageId::ProgramsFeatures, QStringLiteral("Programs/Programs and Features") },
         { PageId::InstalledUpdates,
           QStringLiteral("Programs/Programs and Features/Installed Updates") },

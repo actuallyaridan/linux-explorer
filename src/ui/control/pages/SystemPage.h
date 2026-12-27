@@ -31,9 +31,9 @@ signals:
     void performanceRequested();
 
     // Emitted after the "Linver configuration" dialog (opened from the
-    // distributor logo) is accepted. MainWindow re-navigates to this page so the
-    // new branding takes effect
-    void brandingChanged();
+    // distributor logo) or the computer name dialog is accepted. MainWindow
+    // re-navigates to this page so the new branding or name shows
+    void reloadNeeded();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -61,22 +61,22 @@ private:
         QString systemType;
         // Machine host name
         QString hostName;
-        // Synthesised machine id
+        // What the user wrote about the computer, or nothing
+        QString description;
+        // This installation's own number, see productId()
         QString productId;
     };
 
     static SysInfo gatherInfo();
 
-    // Adds a "Label:   value" row to a section grid at the given row index.
-    // Returns the value label so callers can wire interaction (e.g. the rating
-    // link)
-    QLabel *addInfoRow(QGridLayout *grid, int row,
-                       const QString &label, const QString &value,
-                       const QString &trailing = QString(),
-                       bool valueIsLink = false);
+    // Adds a "Label:   value" row to a section. The row is at
+    // least that high
+    void addInfoRow(QGridLayout *grid, const QString &label, QWidget *value,
+                    int height);
 
-    QLabel *m_ratingLabel = nullptr;
-    // Clickable distributor logo -> config dialog
+    // The badge and the link beside it, which both open the Experience Index
+    QWidget *m_rating = nullptr;
+    // Opens the Control Panel's settings, in Control Panel only mode
     QLabel *m_logoLabel = nullptr;
 };
 

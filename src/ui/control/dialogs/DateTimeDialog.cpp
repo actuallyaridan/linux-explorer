@@ -1,4 +1,6 @@
 #include "ui/control/dialogs/DateTimeDialog.h"
+#include "model/control/PageProcess.h"
+#include "ui/control/Win7Ui.h"
 #include "MessageBoxes.h"
 #include "ui/control/AnalogClock.h"
 #include "ui/control/IconHelper.h"
@@ -165,45 +167,6 @@ QString dstNote(const QString &id)
         .arg(direction);
 }
 
-// The Windows UAC "administrator" shield, drawn to mark privileged buttons.
-// Qt's QStyle::SP_VistaShield is empty off Windows, so we paint the familiar
-// quartered shield ourselves (blue top, gold and red below, thin light cross)
-QIcon uacShieldIcon()
-{
-    QPixmap pm(16, 16);
-    pm.fill(Qt::transparent);
-    QPainter painter(&pm);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    QPainterPath shield;
-    shield.moveTo(8, 0.5);
-    shield.lineTo(15, 2.5);
-    shield.lineTo(15, 8);
-    shield.cubicTo(15, 12.2, 11.2, 15, 8, 15.6);
-    shield.cubicTo(4.8, 15, 1, 12.2, 1, 8);
-    shield.lineTo(1, 2.5);
-    shield.closeSubpath();
-
-    painter.save();
-    painter.setClipPath(shield);
-    // Top: blue
-    painter.fillRect(QRectF(0, 0, 16, 8), QColor("#2E77D0"));
-    // Lower-left: gold
-    painter.fillRect(QRectF(0, 8, 8, 8), QColor("#F2B01E"));
-    // Lower-right: red
-    painter.fillRect(QRectF(8, 8, 8, 8), QColor("#D0021B"));
-    // The subtle light cross dividing the quarters
-    painter.setPen(QPen(QColor(255, 255, 255, 200), 1));
-    painter.drawLine(QPointF(8, 1), QPointF(8, 15));
-    painter.drawLine(QPointF(1.5, 8), QPointF(14.5, 8));
-    painter.restore();
-
-    painter.setPen(QPen(QColor("#E8EEF6"), 1));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawPath(shield);
-    return QIcon(pm);
-}
-
 // A blue underline-on-hover help link, matching the app's other pages
 QLabel *makeHelpLink(const QString &text)
 {
@@ -326,7 +289,7 @@ QWidget *DateTimeDialog::buildDateTimeTab()
     auto *changeDtRow = new QHBoxLayout;
     changeDtRow->addStretch(1);
     auto *changeDt = new QPushButton(QStringLiteral("Change date and time…"));
-    changeDt->setIcon(uacShieldIcon());
+    changeDt->setIcon(Win7::uacShieldIcon());
     changeDt->setCursor(Qt::PointingHandCursor);
     connect(changeDt, &QPushButton::clicked, this,
             &DateTimeDialog::openChangeDateTime);
@@ -506,7 +469,7 @@ QWidget *DateTimeDialog::buildInternetTimeTab()
     auto *btnRow = new QHBoxLayout;
     btnRow->addStretch(1);
     auto *change = new QPushButton(QStringLiteral("Change settings…"));
-    change->setIcon(uacShieldIcon());
+    change->setIcon(Win7::uacShieldIcon());
     change->setCursor(Qt::PointingHandCursor);
     connect(change, &QPushButton::clicked, this,
             &DateTimeDialog::openInternetSettings);
@@ -565,7 +528,7 @@ void DateTimeDialog::refreshInternetStatus()
 void DateTimeDialog::runPrivileged(const QStringList &argv,
                                    std::function<void()> onDone)
 {
-    auto *proc = new QProcess(this);
+    QProcess *proc = createPageProcess();
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, proc, onDone](int code, QProcess::ExitStatus) {
                 if (code != 0) {
@@ -578,7 +541,6 @@ void DateTimeDialog::runPrivileged(const QStringList &argv,
                 }
                 if (onDone)
                     onDone();
-                proc->deleteLater();
             });
     proc->start(QStringLiteral("pkexec"), argv);
 }

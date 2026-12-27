@@ -147,6 +147,10 @@ private:
     // Win7's Control Panel has no navigation pane, command bar, details or
     // preview pane, and leaving it puts back whichever of them the user had
     void setControlPanelLayout(bool controlPanel);
+    // Explorer's or the Control Panel's, so the taskbar shows the right button
+    QString taskbarAppId() const;
+    // Shows the window again under the other taskbar button, where it was
+    void switchTaskbarButton();
 
     // Placed by hand, the bar sitting behind the crumbs rather than beside them
     void layoutPathProgress();
@@ -470,6 +474,8 @@ private:
     // Whether the window is laid out for the Control Panel, and what the user
     // had showing before it was, the panes being put back on the way out
     bool m_controlPanelLayout = false;
+    // The app id the window was last shown with
+    QString m_shownAppId;
     bool m_navigationPaneWasShown = true;
     bool m_detailsPaneWasShown = true;
 

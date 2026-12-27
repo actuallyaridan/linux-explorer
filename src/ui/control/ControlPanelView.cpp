@@ -1,6 +1,7 @@
 #include "ui/control/ControlPanelView.h"
 #include "ui/control/CategoryWidget.h"
 #include "ui/control/IconHelper.h"
+#include "ui/control/SidebarPane.h"
 #include "ui/control/Win7Ui.h"
 
 #include <QScrollArea>
@@ -17,6 +18,8 @@
 #include <QAction>
 #include <QEvent>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
 #include <QVariantAnimation>
 #include <QPropertyAnimation>
 #include <QGraphicsOpacityEffect>
@@ -29,6 +32,7 @@
 #include "ui/control/PageId.h"
 #include "ui/control/PageRegistry.h"
 #include "ui/control/Commands.h"
+#include "ui/control/TaskLinks.h"
 #include "ui/control/pages/LinuxUpdatePage.h"
 #include "ui/control/pages/SystemPage.h"
 #include "ui/control/pages/InstalledUpdatesPage.h"
@@ -152,6 +156,7 @@ bool View::eventFilter(QObject *watched, QEvent *event)
 // select-updates entry is Linux Update's in-window "select updates" sub-view
 static const QString kUpdatePath           = PageRegistry::pathFor(PageId::LinuxUpdate);
 static const QString kSelectPath           = PageRegistry::pathFor(PageId::SelectUpdates);
+static const QString kUpdateSettingsPath   = PageRegistry::pathFor(PageId::UpdateSettings);
 static const QString kProgramsFeaturesPath = PageRegistry::pathFor(PageId::ProgramsFeatures);
 static const QString kInstalledUpdatesPath = PageRegistry::pathFor(PageId::InstalledUpdates);
 static const QString kNetworkSharingPath   = PageRegistry::pathFor(PageId::NetworkSharing);
@@ -169,7 +174,7 @@ static const QString kDevicesPrintersPath  = PageRegistry::pathFor(PageId::Devic
 // render it. Category-level paths are validated separately via detailGroupsFor
 static bool isRoutableSubPath(const QString &path)
 {
-    return path == kUpdatePath || path == kSelectPath
+    return path == kUpdatePath || path == kSelectPath || path == kUpdateSettingsPath
         || path == kProgramsFeaturesPath
         || path == kInstalledUpdatesPath
         || path == kNetworkSharingPath
@@ -179,6 +184,8 @@ static bool isRoutableSubPath(const QString &path)
         || path == kPerformancePath
         || path == kPersonalizationPath
         || path == kFontsPath
+        // One font, opened to show its styles
+        || path.startsWith(kFontsPath + '/')
         || path == kUserAccountsPath
         || path == kEaseOfAccessPath
         || path == kDevicesPrintersPath
@@ -207,9 +214,34 @@ QString View::resolvePath(const QString &path)
     return QString();
 }
 
-QString View::displayName(const QString &segment)
+QString View::displayName(const QString &path)
 {
-    return Branding::brand(segment);
+    const QString name = path.section('/', -1);
+    // A font's name is its own, such as Linux Libertine
+    if (path.startsWith(kFontsPath + '/'))
+        return name;
+    return Branding::brand(name);
+}
+
+bool View::canSearch() const
+{
+    return bool(m_searchPage);
+}
+
+void View::search(const QString &text)
+{
+    m_searchText = text;
+    if (m_searchPage)
+        m_searchPage(text);
+}
+
+template <typename Page>
+void View::connectListPage(Page *page)
+{
+    m_searchPage = [page](const QString &text) { page->setFilter(text); };
+    m_searchPage(m_searchText);
+    QObject::connect(page, &Page::folderOptionsRequested, this,
+                     [this]() { openApplet("folderoptions"); }, Qt::QueuedConnection);
 }
 
 QStringList View::categories()
@@ -232,6 +264,26 @@ void View::requestPath(const QString &path)
 QString View::currentPath() const
 {
     return m_path;
+}
+
+void View::openTarget(const LinkTarget &target)
+{
+    switch (target.kind) {
+    case LinkTarget::Home:
+        requestPath(QString());
+        break;
+    case LinkTarget::Page:
+        requestPath(PageRegistry::pathFor(target.page));
+        break;
+    case LinkTarget::Command:
+        launchDetached(this, target.command);
+        break;
+    case LinkTarget::Applet:
+        openApplet(target.applet);
+        break;
+    case LinkTarget::None:
+        break;
+    }
 }
 
 void View::openApplet(const QString &id)
@@ -259,6 +311,10 @@ void View::openApplet(const QString &id)
         else if (view == QLatin1String("communications"))
             dlg.showTab(SoundDialog::TabCommunications);
         dlg.exec();
+    } else if (base == QLatin1String("remote")) {
+        openRemoteSettings(this);
+    } else if (base == QLatin1String("protection")) {
+        openSystemProtection(this);
     }
 }
 
@@ -269,11 +325,14 @@ void View::showPath(const QString &path)
     // Moving between the status view and the select-updates view reuses the
     // live page so the checked-update state survives; only the page's internal
     // view switches. Recreating it would reset the checks
-    const bool isUpdateEntry = entry == kUpdatePath || entry == kSelectPath;
+    const bool isUpdateEntry = entry == kUpdatePath || entry == kSelectPath
+                               || entry == kUpdateSettingsPath;
     if (isUpdateEntry && m_updatePage && m_scroll->widget() == m_updatePage) {
         m_path = entry;
         if (entry == kSelectPath)
             m_updatePage->showSelectView();
+        else if (entry == kUpdateSettingsPath)
+            m_updatePage->showSettingsView();
         else
             m_updatePage->showStatusView();
         return;
@@ -288,6 +347,7 @@ void View::showPath(const QString &path)
     m_appletLinks.clear();
     m_sidebarTextEffect  = nullptr;
     m_updatePage         = nullptr;
+    m_searchPage         = nullptr;
     m_checkUpdatesLabel  = nullptr;
 
     if (entry.isEmpty()) {
@@ -310,11 +370,15 @@ void View::showPath(const QString &path)
                              Qt::QueuedConnection);
             QObject::connect(wuPage, &LinuxUpdatePage::selectViewClosed,
                              this, &View::backRequested, Qt::QueuedConnection);
+            QObject::connect(wuPage, &LinuxUpdatePage::settingsViewClosed,
+                             this, &View::backRequested, Qt::QueuedConnection);
             QObject::connect(wuPage, &QObject::destroyed, this,
                              [this]() { m_updatePage = nullptr; });
             m_scroll->setWidget(wuPage);
             if (entry == kSelectPath)
                 m_updatePage->showSelectView();
+            else if (entry == kUpdateSettingsPath)
+                m_updatePage->showSettingsView();
         } else if (parts.size() == 2 && parts[0] == "System and Security"
                    && parts[1] == "System") {
             auto *sidebar = buildSubpageSidebar(
@@ -324,9 +388,9 @@ void View::showPath(const QString &path)
             QObject::connect(sysPage, &SystemPage::performanceRequested, this,
                              [this]() { requestPath(kPerformancePath); },
                              Qt::QueuedConnection);
-            // Redrawn after the branding dialog so the new wording and badge
+            // Redrawn after its dialogs so a new name, or the wording and badge,
             // take effect live, in the window's address bar too
-            QObject::connect(sysPage, &SystemPage::brandingChanged,
+            QObject::connect(sysPage, &SystemPage::reloadNeeded,
                              this, &View::reloadRequested, Qt::QueuedConnection);
             m_scroll->setWidget(sysPage);
         } else if (entry == kPerformancePath) {
@@ -338,12 +402,16 @@ void View::showPath(const QString &path)
             auto *sidebar = buildSubpageSidebar(
                 InstalledUpdatesPage::sidebarLinks(),
                 InstalledUpdatesPage::sidebarSeeAlso());
-            m_scroll->setWidget(new InstalledUpdatesPage(sidebar));
+            auto *updates = new InstalledUpdatesPage(sidebar);
+            connectListPage(updates);
+            m_scroll->setWidget(updates);
         } else if (entry == kProgramsFeaturesPath) {
             auto *sidebar = buildSubpageSidebar(
                 ProgramsFeaturesPage::sidebarLinks(),
                 ProgramsFeaturesPage::sidebarSeeAlso());
-            m_scroll->setWidget(new ProgramsFeaturesPage(sidebar));
+            auto *programs = new ProgramsFeaturesPage(sidebar);
+            connectListPage(programs);
+            m_scroll->setWidget(programs);
         } else if (entry == kNetworkSharingPath) {
             auto *sidebar = buildSubpageSidebar(
                 NetworkSharingPage::sidebarLinks(),
@@ -368,12 +436,21 @@ void View::showPath(const QString &path)
             auto *sidebar = buildSubpageSidebar(
                 PersonalizationPage::sidebarLinks(),
                 PersonalizationPage::sidebarSeeAlso());
-            m_scroll->setWidget(new PersonalizationPage(sidebar));
-        } else if (entry == kFontsPath) {
+            auto *themes = new PersonalizationPage(sidebar);
+            QObject::connect(themes, &PersonalizationPage::soundsRequested,
+                             this, [this]() { openApplet("sound:sounds"); });
+            m_scroll->setWidget(themes);
+        } else if (entry == kFontsPath || entry.startsWith(kFontsPath + '/')) {
             auto *sidebar = buildSubpageSidebar(
                 FontsPage::sidebarLinks(),
                 FontsPage::sidebarSeeAlso());
-            m_scroll->setWidget(new FontsPage(sidebar));
+            auto *fonts = new FontsPage(sidebar, entry.mid(kFontsPath.size() + 1));
+            QObject::connect(fonts, &FontsPage::familyOpened, this,
+                             [this](const QString &family) {
+                requestPath(kFontsPath + '/' + family);
+            }, Qt::QueuedConnection);
+            connectListPage(fonts);
+            m_scroll->setWidget(fonts);
         } else if (entry == kUserAccountsPath) {
             auto *sidebar = buildSubpageSidebar(
                 UserAccountsPage::sidebarLinks(),
@@ -469,21 +546,12 @@ QWidget *View::buildHomePage()
         // widget's own click event is still on the call stack
         QObject::connect(category, &CategoryWidget::titleActivated,
                          this, &View::requestPath, Qt::QueuedConnection);
-        // Task sub-links: known tasks deep-link to their dedicated page; any
-        // other task falls back to its parent category page
+        // A task that goes nowhere of its own shows its category
         QObject::connect(category, &CategoryWidget::taskActivated, this,
             [this](const QString &categoryName, const QString &task) {
-                static const QHash<QString, QString> knownTaskPaths = {
-                    { "Uninstall a program",           kProgramsFeaturesPath },
-                    { "View network status and tasks", kNetworkSharingPath },
-                    { "Add or remove user accounts",   kUserAccountsPath },
-                    { "Change the theme",              kPersonalizationPath },
-                    { "Let Linux suggest settings",    kEaseOfAccessPath },
-                    { "Optimize visual display",       kEaseOfAccessPath },
-                };
-                const auto it = knownTaskPaths.constFind(task);
-                if (it != knownTaskPaths.constEnd())
-                    requestPath(it.value());
+                const LinkTarget target = taskTarget(task);
+                if (target.kind != LinkTarget::None)
+                    openTarget(target);
                 else
                     requestPath(categoryName);
             }, Qt::QueuedConnection);
@@ -506,6 +574,28 @@ QWidget *View::buildHomePage()
     return content;
 }
 
+// Where the sidebar's text starts, from the edge its layout begins at. The
+// space in front of it holds a shield or the current category's dot
+static const int SidebarIndent = 19;
+static const int ShieldSize = 16;
+static const int BulletWidth = 12;
+
+// The dot in front of the category the page belongs to
+static QPixmap bulletPixmap(qreal ratio)
+{
+    // As tall as a line of the names, with the dot in the middle of it
+    const QSize size(BulletWidth, 16);
+    QPixmap pixmap(size * ratio);
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Aero::Palette::rgb(Aero::Palette::SidebarText));
+    painter.drawEllipse(QRectF(0, 5.5, 5.5, 5.5));
+    return pixmap;
+}
+
 View::Sidebar View::buildSidebarShell(int initialWidth)
 {
     auto *clip = new QScrollArea;
@@ -516,12 +606,8 @@ View::Sidebar View::buildSidebarShell(int initialWidth)
     clip->setWidgetResizable(true);
     clip->setStyleSheet("QScrollArea { background: transparent; border: none; }");
 
-    auto *pane = new QFrame;
-    pane->setObjectName("navPane");
+    auto *pane = new SidebarPane;
     pane->setFixedWidth(195);
-    pane->setStyleSheet(
-        "#navPane { background: #F1F4F9; border-right: 1px solid #DCE0E8; }"
-    );
     auto *outerV = new QVBoxLayout(pane);
     outerV->setContentsMargins(0, 0, 0, 0);
     outerV->setSpacing(0);
@@ -531,7 +617,7 @@ View::Sidebar View::buildSidebarShell(int initialWidth)
     auto *textWrap = new QWidget;
     textWrap->setStyleSheet("background: transparent;");
     auto *navV = new QVBoxLayout(textWrap);
-    navV->setContentsMargins(12, 14, 8, 10);
+    navV->setContentsMargins(5, 14, 8, 10);
     navV->setSpacing(0);
     outerV->addWidget(textWrap);
 
@@ -539,13 +625,13 @@ View::Sidebar View::buildSidebarShell(int initialWidth)
     controlHome->setCursor(Qt::PointingHandCursor);
     controlHome->setFlat(true);
     controlHome->setStyleSheet(
-        // padding-left 12 matches the category links' contentsMargins(12, …) so
-        // "Control Panel Home" lines up with the rest of the sidebar options
+        // The same indent as the links below, so they all line up
         QStringLiteral("QPushButton { border: none; background: transparent; color: %1;"
-        " text-align: left; padding: 0 0 0 12; font-size: 9pt; }"
+        " text-align: left; padding: 0 0 0 %3px; font-size: 9pt; }"
         "QPushButton:hover { color: %2; }")
-            .arg(QLatin1String(Aero::Palette::Text),
+            .arg(QLatin1String(Aero::Palette::SidebarText),
                  QLatin1String(Aero::Palette::LinkHover))
+            .arg(SidebarIndent)
     );
     QObject::connect(controlHome, &QPushButton::clicked, this,
                      [this]() { requestPath(QString()); }, Qt::QueuedConnection);
@@ -564,19 +650,21 @@ QScrollArea *View::buildNavSidebar(const QString &currentCategory)
     for (const QString &cat : navOrder()) {
         if (cat == currentCategory) {
             auto *row = new QHBoxLayout;
-            row->setContentsMargins(0, 3, 0, 3);
-            row->setSpacing(4);
-            auto *bullet = new QLabel("•");
-            bullet->setStyleSheet(
-                QStringLiteral("color: %1; font-size: 9pt; background: transparent;")
-                    .arg(QLatin1String(Aero::Palette::Text)));
+            row->setContentsMargins(SidebarIndent - BulletWidth, 3, 0, 3);
+            row->setSpacing(0);
+            // Drawn, as the font's own bullet is smaller than Win7's. As wide
+            // as the other links' indent, so the names line up
+            auto *bullet = new QLabel;
+            bullet->setFixedWidth(BulletWidth);
+            bullet->setStyleSheet("background: transparent;");
+            bullet->setPixmap(bulletPixmap(bullet->devicePixelRatioF()));
             row->addWidget(bullet, 0, Qt::AlignTop);
             auto *label = new QLabel(cat);
             Aero::setPointSize(label, 9);
             Win7::setBold(label, true);
             label->setWordWrap(true);
             label->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-                .arg(QLatin1String(Aero::Palette::Text)));
+                .arg(QLatin1String(Aero::Palette::SidebarText)));
             row->addWidget(label, 1);
             bar.navV->addLayout(row);
         } else {
@@ -584,11 +672,11 @@ QScrollArea *View::buildNavSidebar(const QString &currentCategory)
             Aero::setPointSize(link, 9);
             link->setWordWrap(true);
             link->setCursor(Qt::PointingHandCursor);
-            link->setContentsMargins(12, 3, 0, 3);
+            link->setContentsMargins(SidebarIndent, 3, 0, 3);
             link->setStyleSheet(
                 QStringLiteral("QLabel { color: %1; background: transparent; }"
                 "QLabel:hover { color: %2; }")
-                    .arg(QLatin1String(Aero::Palette::Text),
+                    .arg(QLatin1String(Aero::Palette::SidebarText),
                          QLatin1String(Aero::Palette::LinkHover))
             );
             link->installEventFilter(this);
@@ -641,20 +729,41 @@ QScrollArea *View::buildSubpageSidebar(const QList<SidebarLink> &links,
         Aero::setPointSize(label, 9);
         label->setWordWrap(true);
         label->setCursor(Qt::PointingHandCursor);
-        label->setContentsMargins(12, 3, 0, 3);
+        label->setContentsMargins(SidebarIndent, 3, 0, 3);
         label->setStyleSheet(
             QStringLiteral("QLabel { color: %1; background: transparent; }"
             "QLabel:hover { color: %2; }")
-                .arg(QLatin1String(Aero::Palette::Text),
+                .arg(QLatin1String(Aero::Palette::SidebarText),
                      QLatin1String(Aero::Palette::LinkHover))
         );
         label->installEventFilter(this);
         if (sl.text == "Check for updates")
             m_checkUpdatesLabel = label;
-        // The link already carries its own destination, so there is no title
-        // string to reverse-map: just wire the label to the target it declares
-        registerLinkTarget(label, sl.target);
-        bar.navV->addWidget(label);
+        // Links without a destination of their own go by their text
+        if (sl.target.kind == LinkTarget::None)
+            registerLinkTarget(label, taskTarget(sl.text));
+        else
+            registerLinkTarget(label, sl.target);
+        if (!sl.shield) {
+            bar.navV->addWidget(label);
+            return;
+        }
+
+        // The shield fills the indent, so the text stays in line with the others
+        auto *row = new QHBoxLayout;
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(0);
+        auto *shield = new QLabel;
+        // Level with the first line of a link that wraps, whose text starts
+        // a little further down
+        shield->setFixedSize(ShieldSize, ShieldSize + 4);
+        shield->setContentsMargins(0, 4, 0, 0);
+        shield->setPixmap(Win7::uacShieldIcon().pixmap(ShieldSize, ShieldSize));
+        shield->setStyleSheet("background: transparent;");
+        row->addWidget(shield, 0, Qt::AlignTop);
+        label->setContentsMargins(SidebarIndent - ShieldSize, 3, 0, 3);
+        row->addWidget(label, 1);
+        bar.navV->addLayout(row);
     };
 
     for (const SidebarLink &sl : links)
@@ -671,7 +780,7 @@ QScrollArea *View::buildSubpageSidebar(const QList<SidebarLink> &links,
 
         auto *seeAlsoLabel = new QLabel("See also");
         Aero::setPointSize(seeAlsoLabel, 8);
-        seeAlsoLabel->setContentsMargins(12, 0, 0, 0);
+        seeAlsoLabel->setContentsMargins(SidebarIndent, 0, 0, 0);
         seeAlsoLabel->setStyleSheet("color: #666666; background: transparent;");
         bar.navV->addWidget(seeAlsoLabel);
 
@@ -735,93 +844,7 @@ QWidget *View::buildCategoryPage(const QString &currentCategory)
                      QLatin1String(Aero::Palette::LinkHover))
         );
         label->installEventFilter(this);
-        // Known task links navigate to their page (others are decorative)
-        if (text == "View installed updates")
-            m_subpageLinks.insert(label, kInstalledUpdatesPath);
-        else if (text == "Review your computer's status and resolve issues")
-            m_subpageLinks.insert(label, kActionCenterPath);
-        else if (text == "Check firewall status"
-                 || text == "Allow a program through Linux Firewall")
-            m_subpageLinks.insert(label, kFirewallPath);
-        else if (text == "View network status and tasks")
-            m_subpageLinks.insert(label, kNetworkSharingPath);
-        else if (text == "Choose a power plan")
-            m_subpageLinks.insert(label, kPowerOptionsPath);
-        else if (text == "Uninstall a program")
-            m_subpageLinks.insert(label, kProgramsFeaturesPath);
-        else if (text == "Add gadgets to the desktop")
-            m_commandLinks.insert(label, kWidgetExplorerCmd);
-        else if (text == "Get more gadgets online")
-            m_commandLinks.insert(label, kGetWidgetsCmd);
-        else if (text == "Device Manager")
-            m_commandLinks.insert(label, kDeviceManagerCmd);
-
-        // Remaining task links: deep-links into the new detail pages, and
-        // launchers that open the matching KDE settings module. Consulted only
-        // when the explicit cases above didn't already claim this label.
-        // Task links that open an in-app applet dialog (mirroring Windows,
-        // which opens a dialog rather than a page for these)
-        static const QHash<QString, QString> taskApplet = {
-            { "Set the time and date",                       "datetime" },
-            { "Change the time zone",                        "datetime" },
-            { "Add clocks for different time zones",         "datetime:additional" },
-            { "Manage audio devices",                        "sound" },
-            { "Adjust system volume",                        "sound" },
-            { "Change system sounds",                        "sound:sounds" },
-            { "Change sound effects",                        "sound:sounds" },
-            { "Specify single- or double-click to open",     "folderoptions" },
-            { "Show hidden files and folders",               "folderoptions:view" },
-        };
-        static const QHash<QString, QString> taskNav = {
-            { "Add a device",                                kDevicesPrintersPath },
-            { "Add a printer",                               kDevicesPrintersPath },
-            { "Change the theme",                            kPersonalizationPath },
-            { "Preview, delete, or show and hide fonts",     kFontsPath },
-            { "Change your account picture",                 kUserAccountsPath },
-            { "Add or remove user accounts",                 kUserAccountsPath },
-            { "Change your Linux Password",                  kUserAccountsPath },
-            { "Let Linux suggest settings",                  kEaseOfAccessPath },
-            { "Optimize visual display",                     kEaseOfAccessPath },
-        };
-        static const QHash<QString, QStringList> taskCmd = {
-            { "Mouse",                                       kcm("kcm_mouse") },
-            { "Change desktop background",                   kcm("kcm_wallpaper") },
-            { "Change window glass colors",                  kcm("kcm_colors") },
-            { "Change screen saver",                         kcm("kcm_screenlocker") },
-            { "Adjust screen resolution",                    kcm("kcm_kscreen") },
-            { "Make text and other items larger or smaller", kcm("kcm_kscreen") },
-            { "Connect to an external display",              kcm("kcm_kscreen") },
-            { "Change Font Settings",                        kcm("kcm_fonts") },
-            { "Adjust ClearType text",                       kcm("kcm_fonts") },
-            { "Set your default programs",                   kcm("kcm_componentchooser") },
-            { "Make a file type always open in a specific program",
-              kcm("kcm_filetypes") },
-            { "Change keyboards or other input methods",     kcm("kcm_keyboard") },
-            { "Change display language",                     kcm("kcm_regionandlang") },
-            { "Install or uninstall display languages",      kcm("kcm_regionandlang") },
-            { "Change the date, time, or number format",     kcm("kcm_regionandlang") },
-            { "Change location",                             kcm("kcm_regionandlang") },
-            { "Manage Linux Credentials",                    kcm("kcm_kwallet5") },
-            { "Change how your mouse works",                 kcm("kcm_mouse") },
-            { "Change how your keyboard works",              kcm("kcm_access") },
-            { "Start speech recognition",                    kcm("kcm_access") },
-            { "Set up a microphone",                         kcm("kcm_pulseaudio") },
-        };
-        if (!m_subpageLinks.contains(label) && !m_commandLinks.contains(label)) {
-            const auto appIt = taskApplet.constFind(text);
-            if (appIt != taskApplet.constEnd())
-                m_appletLinks.insert(label, appIt.value());
-            else {
-                const auto navIt = taskNav.constFind(text);
-                if (navIt != taskNav.constEnd())
-                    m_subpageLinks.insert(label, navIt.value());
-                else {
-                    const auto cmdIt = taskCmd.constFind(text);
-                    if (cmdIt != taskCmd.constEnd())
-                        m_commandLinks.insert(label, cmdIt.value());
-                }
-            }
-        }
+        registerLinkTarget(label, taskTarget(text));
         return label;
     };
 
@@ -848,32 +871,7 @@ QWidget *View::buildCategoryPage(const QString &currentCategory)
         );
         title->installEventFilter(this);
 
-        // Known subpages: register the title label so clicking navigates there
-        static const QHash<QString, QString> knownSubpages = {
-            { "Linux Update",              "System and Security/Linux Update" },
-            { "Action Center",             "System and Security/Action Center" },
-            { "Linux Firewall",            "System and Security/Linux Firewall" },
-            { "System",                    "System and Security/System" },
-            { "Programs and Features",     "Programs/Programs and Features" },
-            { "Power Options",             "System and Security/Power Options" },
-            { "Network and Sharing Center",
-              "Network and Internet/Network and Sharing Center" },
-            { "Personalization",           kPersonalizationPath },
-            { "Fonts",                     kFontsPath },
-            { "User Accounts",             kUserAccountsPath },
-            { "Ease of Access Center",     kEaseOfAccessPath },
-            { "Devices and Printers",      kDevicesPrintersPath },
-        };
-        if (knownSubpages.contains(group.title))
-            m_subpageLinks.insert(title, knownSubpages.value(group.title));
-        else if (group.title == "Desktop Gadgets")
-            m_commandLinks.insert(title, kWidgetExplorerCmd);
-        else if (group.title == "Date and Time")
-            m_appletLinks.insert(title, QStringLiteral("datetime"));
-        else if (group.title == "Sound")
-            m_appletLinks.insert(title, QStringLiteral("sound"));
-        else if (group.title == "Folder Options")
-            m_appletLinks.insert(title, QStringLiteral("folderoptions"));
+        registerLinkTarget(title, taskTarget(group.title));
 
         textBlock->addWidget(title);
 
@@ -895,7 +893,7 @@ QWidget *View::buildCategoryPage(const QString &currentCategory)
     }
 
     contentV->addStretch(1);
-    root->addWidget(contentWrap, 1);
+    root->addWidget(Win7::contentScroll(contentWrap), 1);
 
     // sidebarClip slides from 0 to 195; sidebar inside stays full-width so text
     // never reflows. The content pane rides rightward naturally as the clip grows

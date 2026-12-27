@@ -27,12 +27,6 @@ struct ShellDevice {
     // Friendly sysfs location / printer location
     QString location;
 
-    // Underlying device-manager detail, surfaced on the Hardware tab
-    QString driver;
-    QString driverVersion;
-    QString driverDate;
-    QString rawLocation;
-
     bool isComputer       = false;
     bool isPrinter        = false;
     bool isDefaultPrinter = false;

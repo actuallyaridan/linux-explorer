@@ -1,0 +1,12 @@
+[Unit]
+Description=Linux Update daily check for updates
+
+[Timer]
+# By the clock, as a timer that counts hours stands still while the computer
+# sleeps. Missed while it was off or asleep, it catches up afterwards
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

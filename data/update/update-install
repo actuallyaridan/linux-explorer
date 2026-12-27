@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run as root through pkexec (org.linuxexplorer.update.install), or by the
+# automatic update timer. Starts the full system upgrade in its own systemd
+# unit, so closing Explorer can't stop it halfway.
+#
+# It takes no arguments on purpose: when "Allow all users to install updates"
+# lets anyone run this without a password, all they can ever do is install
+# the updates from the system's own repositories
+set -euo pipefail
+
+if [ $# -ne 0 ]; then
+    echo "update-install takes no arguments" >&2
+    exit 2
+fi
+
+if systemctl is-active --quiet linux-update.service; then
+    echo "Updates are already being installed" >&2
+    exit 0
+fi
+
+# The same unit Explorer starts and follows. The markers around pacman let
+# Explorer tell this run's output from an older one
+exec systemd-run --unit=linux-update --collect --quiet \
+    -p RuntimeDirectory=linux-update -p RuntimeDirectoryPreserve=yes \
+    -p StandardInput=null -E LC_ALL=C \
+    /bin/sh -c 'exec > "$RUNTIME_DIRECTORY/log" 2>&1
+echo "@@linux-update start $INVOCATION_ID"
+"$@"
+echo "@@linux-update exit $?"
+' sh stdbuf -oL pacman --color never --noconfirm -Syu

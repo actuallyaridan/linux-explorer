@@ -26,6 +26,8 @@ enum class PageId {
     LinuxUpdate,
     // The Linux Update "select updates to install" sub-view
     SelectUpdates,
+    // The Linux Update "Change settings" sub-view
+    UpdateSettings,
     ProgramsFeatures,
     InstalledUpdates,
     NetworkSharing,
@@ -43,7 +45,7 @@ enum class PageId {
 
 // Where a sidebar link goes when it is clicked. A link can navigate to another
 // page (by id), return home, launch an external command, or open an in-app
-// applet dialog. `None` is a decorative link that renders but does nothing
+// applet dialog. `None` leaves it to the link's text, see taskTarget()
 struct LinkTarget {
     enum Kind { None, Home, Page, Command, Applet };
 
@@ -60,6 +62,8 @@ struct LinkTarget {
 struct SidebarLink {
     QString    text;
     LinkTarget target;
+    // Win7's blue and yellow shield in front of the text
+    bool       shield = false;
 };
 
 // Concise constructors so a page can declare its sidebar as plain data, e.g.
@@ -69,6 +73,13 @@ struct SidebarLink {
 //       Nav::command("Change adapter settings", kcm("kcm_networkmanagement")),
 //   };
 namespace Nav {
+
+// The same link with the administrator shield in front of it
+inline SidebarLink shielded(SidebarLink link)
+{
+    link.shield = true;
+    return link;
+}
 
 // A link that navigates to another detail page
 inline SidebarLink to(const QString &text, PageId page)
@@ -105,7 +116,7 @@ inline SidebarLink applet(const QString &text, QString id)
     return { text, t };
 }
 
-// A decorative link that renders like the rest but has no destination yet
+// A link that goes where its text does everywhere else, see taskTarget()
 inline SidebarLink plain(const QString &text)
 {
     return { text, LinkTarget{} };

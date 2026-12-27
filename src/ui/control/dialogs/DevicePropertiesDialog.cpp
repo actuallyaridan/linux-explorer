@@ -1,4 +1,5 @@
 #include "ui/control/dialogs/DevicePropertiesDialog.h"
+#include "ui/control/Commands.h"
 #include "ui/control/IconHelper.h"
 
 #include <QTabWidget>
@@ -7,12 +8,10 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QGroupBox>
-#include <QFrame>
 #include <QPushButton>
 #include <QDialogButtonBox>
 #include <QTreeWidget>
 #include <QHeaderView>
-#include <QTextEdit>
 #include <QShowEvent>
 #include "aero/palette.h"
 #include "aero/artwork.h"
@@ -64,7 +63,10 @@ void addPropertyRow(QGridLayout *grid, int &row, const QString &key,
     auto *valueLabel = plain(value);
     valueLabel->setWordWrap(true);
     grid->addWidget(keyLabel, row, 0, Qt::AlignTop | Qt::AlignLeft);
-    grid->addWidget(valueLabel, row, 1, Qt::AlignTop | Qt::AlignLeft);
+    // Aligned by the label itself, an alignment flag here making the grid give
+    // a wrapped label the height of a single line and cut the rest off
+    valueLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    grid->addWidget(valueLabel, row, 1);
     ++row;
 }
 
@@ -238,97 +240,18 @@ QWidget *DevicePropertiesDialog::buildHardwareTab() {
     auto *btnRow = new QHBoxLayout;
     btnRow->addStretch(1);
     auto *propsBtn = new QPushButton("Properties");
-    connect(propsBtn, &QPushButton::clicked, this,
-            &DevicePropertiesDialog::showFunctionProperties);
+    // Win7 opens Device Manager's own sheet for the device here, and that
+    // program has no way to be asked for one device, so it opens as a whole.
+    // Print queues are not hardware and so are not in it
+    propsBtn->setEnabled(!m_dev.isPrinter);
+    connect(propsBtn, &QPushButton::clicked, this, [this] {
+        launchDetached(this, kDeviceManagerCmd);
+    });
     btnRow->addWidget(propsBtn);
     column->addLayout(btnRow);
 
     column->addStretch();
     return widget;
-}
-
-// A compact Device-Manager-style "General" sheet for the selected function,
-// opened from the Hardware tab's Properties button
-void DevicePropertiesDialog::showFunctionProperties() {
-    QDialog dlg(this);
-    dlg.setWindowTitle(m_dev.name + " Properties");
-    dlg.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint
-                       | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
-    dlg.setStyleSheet(QStringLiteral("QDialog { background: %1; }")
-        .arg(QLatin1String(Aero::Palette::FooterSurface)));
-    dlg.setFixedWidth(360);
-
-    auto *outer = new QVBoxLayout(&dlg);
-    outer->setContentsMargins(10, 10, 10, 8);
-    outer->setSpacing(8);
-
-    auto *tabs = new QTabWidget(&dlg);
-    auto *page = new QWidget;
-    page->setObjectName("devPropTab");
-    page->setStyleSheet(
-        Aero::panelSheet(QStringLiteral("devPropTab"),
-                         Aero::Palette::Surface));
-    auto *column = new QVBoxLayout(page);
-    column->setContentsMargins(12, 12, 12, 12);
-    column->setSpacing(8);
-
-    auto *header = new QHBoxLayout;
-    header->setSpacing(10);
-    auto *icon = new QLabel;
-    icon->setPixmap(resolveIcon(m_dev.iconName).pixmap(32, 32));
-    icon->setFixedSize(36, 36);
-    header->addWidget(icon, 0, Qt::AlignTop);
-    auto *nameLabel = plain(m_dev.name);
-    nameLabel->setWordWrap(true);
-    header->addWidget(nameLabel, 1);
-    column->addLayout(header);
-
-    auto *sep = new QFrame;
-    sep->setFrameShape(QFrame::HLine);
-    sep->setStyleSheet(QStringLiteral("color: %1;")
-        .arg(QLatin1String(Aero::Palette::Hairline)));
-    column->addWidget(sep);
-
-    auto *grid = new QGridLayout;
-    grid->setHorizontalSpacing(14);
-    grid->setVerticalSpacing(6);
-    grid->setColumnStretch(1, 1);
-    int row = 0;
-    auto addRow = [&](const QString &key, const QString &value) {
-        addPropertyRow(grid, row, key, value);
-    };
-    addRow("Device type:",  valueOr(m_dev.category, QStringLiteral("Hardware device")));
-    addRow("Manufacturer:", valueOr(m_dev.manufacturer));
-    addRow("Location:",     valueOr(m_dev.location, QStringLiteral("Unknown")));
-    if (!m_dev.driver.isEmpty()) {
-        QString driver = m_dev.driver;
-        if (!m_dev.driverVersion.isEmpty())
-            driver += " (" + m_dev.driverVersion + ")";
-        addRow("Driver:", driver);
-    }
-    column->addLayout(grid);
-
-    auto *statusBox = new QGroupBox("Device status");
-    statusBox->setStyleSheet(kGroupStyle);
-    auto *sv = new QVBoxLayout(statusBox);
-    sv->setContentsMargins(10, 12, 10, 10);
-    auto *status = new QTextEdit;
-    status->setReadOnly(true);
-    status->setFixedHeight(84);
-    status->setPlainText(statusText(m_dev.status));
-    sv->addWidget(status);
-    column->addWidget(statusBox);
-    column->addStretch();
-
-    tabs->addTab(page, "General");
-    outer->addWidget(tabs, 1);
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    outer->addWidget(buttons);
-
-    dlg.adjustSize();
-    dlg.exec();
 }
 
 } // namespace ControlPanel

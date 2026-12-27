@@ -74,6 +74,11 @@ void TaskDialog::setContentMargins(const QMargins &margins)
     m_content->setContentsMargins(margins);
 }
 
+void TaskDialog::setFooterMargins(const QMargins &margins)
+{
+    m_footer->setContentsMargins(margins);
+}
+
 void TaskDialog::addLine(QLabel *line)
 {
     line->setWordWrap(true);

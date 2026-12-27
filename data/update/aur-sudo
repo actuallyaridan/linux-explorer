@@ -1,0 +1,5 @@
+#!/bin/sh
+# yay's "sudo" while Linux Update installs AUR updates (yay --sudo aur-sudo).
+# yay runs it as "aur-sudo pacman ...", and it hands that to aur-pacman as
+# root. All of yay's calls share one polkit action, so one password covers them
+exec pkexec /usr/lib/linux-explorer/aur-pacman "$@"

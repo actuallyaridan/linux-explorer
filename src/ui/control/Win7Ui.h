@@ -20,6 +20,7 @@
 // to be listed in CMakeLists for AUTOMOC
 
 #include "ui/control/IconHelper.h"
+#include "ui/AboutDialog.h"
 #include "Assets.h"
 #include "aero/arrows.h"
 #include "aero/listview.h"
@@ -28,13 +29,19 @@
 #include "aero/strips.h"
 #include "aero/text.h"
 
+#include <QEvent>
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QIcon>
+#include <QLinearGradient>
 #include <QPixmap>
 #include <QPolygonF>
 #include <QScrollArea>
@@ -52,6 +59,75 @@
 namespace ControlPanel {
 
 namespace Win7 {
+
+// The Windows UAC "administrator" shield, drawn to mark privileged actions.
+// Qt's QStyle::SP_VistaShield is empty off Windows, so we paint Win7's one
+// ourselves: blue and yellow quarters in a silver frame
+inline QIcon uacShieldIcon()
+{
+    // Drawn larger than shown, so it stays sharp on high-resolution screens
+    const int scale = 4;
+    QPixmap pm(16 * scale, 16 * scale);
+    pm.fill(Qt::transparent);
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(scale, scale);
+
+    // Pointed at the top, with sides that curve in to the tip
+    auto shieldShape = [](qreal inset) {
+        QPainterPath shape;
+        shape.moveTo(8, 0.4 + inset);
+        shape.cubicTo(10, 1.8 + inset, 12, 2.3 + inset, 14.6 - inset, 2.4 + inset);
+        shape.cubicTo(15.2 - inset, 8.5, 13, 13 - inset, 8, 15.7 - inset);
+        shape.cubicTo(3, 13 - inset, 0.8 + inset, 8.5, 1.4 + inset, 2.4 + inset);
+        shape.cubicTo(4, 2.3 + inset, 6, 1.8 + inset, 8, 0.4 + inset);
+        shape.closeSubpath();
+        return shape;
+    };
+
+    painter.fillPath(shieldShape(0), QColor("#6E7479"));
+    painter.fillPath(shieldShape(0.7), QColor("#E9EDF0"));
+
+    painter.setClipPath(shieldShape(1.7));
+    QLinearGradient blue(0, 2, 0, 15);
+    blue.setColorAt(0.0, QColor("#4FA0EC"));
+    blue.setColorAt(1.0, QColor("#0F55B0"));
+    QLinearGradient yellow(0, 2, 0, 15);
+    yellow.setColorAt(0.0, QColor("#FFE766"));
+    yellow.setColorAt(1.0, QColor("#F2B200"));
+    painter.fillRect(QRectF(0, 0, 8, 7.8), blue);
+    painter.fillRect(QRectF(8, 0, 8, 7.8), yellow);
+    painter.fillRect(QRectF(0, 7.8, 8, 8.2), yellow);
+    painter.fillRect(QRectF(8, 7.8, 8, 8.2), blue);
+    painter.end();
+    return QIcon(pm);
+}
+
+// Win7's round help icon, in the top right corner of what scrolls beside the
+// sidebar. Takes the layout that pageScaffold() returned
+class CornerHelpIcon : public QLabel {
+public:
+    explicit CornerHelpIcon(QVBoxLayout *contentV)
+        : QLabel(contentV->parentWidget()->parentWidget())
+    {
+        setFixedSize(16, 16);
+        setPixmap(Aero::themeIcon({"help-browser", "system-help", "help-contents"})
+                      .pixmap(16, 16));
+        setStyleSheet("background: transparent;");
+        parentWidget()->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
+            move(parentWidget()->width() - width() - 2, 2);
+            // Above the page's content, which covers the corner too
+            raise();
+        }
+        return QLabel::eventFilter(watched, event);
+    }
+};
 
 // Typography
 
@@ -117,6 +193,19 @@ inline QFrame *hSeparator(const char *color = Aero::Palette::PaneRule)
     return sep;
 }
 
+// What is beside a sidebar goes in one of these, so that it scrolls on its own
+// and the sidebar stays where it is
+inline QScrollArea *contentScroll(QWidget *content)
+{
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea { background: %1; }")
+        .arg(QLatin1String(Aero::Palette::Surface)));
+    scroll->setWidget(content);
+    return scroll;
+}
+
 // Root layout of a sidebar detail page: [ sidebar | white content column ].
 // Returns the content column's layout. With fixedWidth > 0 the column keeps
 // that width and the leftover space stays white (Firewall/Fonts/Power style);
@@ -149,13 +238,23 @@ inline QVBoxLayout *pageScaffold(QWidget *page, QScrollArea *sidebar,
     contentV->setContentsMargins(28, topMargin, 28, bottomMargin);
     contentV->setSpacing(0);
 
+    // The column and the white space beside it, which scroll together
+    auto *body = new QWidget;
+    body->setObjectName("win7PageBody");
+    body->setStyleSheet(
+        Aero::panelSheet(QStringLiteral("win7PageBody"),
+                         Aero::Palette::Surface));
+    auto *bodyRow = new QHBoxLayout(body);
+    bodyRow->setContentsMargins(0, 0, 0, 0);
+    bodyRow->setSpacing(0);
     if (fixedWidth > 0) {
         content->setFixedWidth(fixedWidth);
-        root->addWidget(content, 0);
-        root->addStretch(1);
+        bodyRow->addWidget(content, 0);
+        bodyRow->addStretch(1);
     } else {
-        root->addWidget(content, 1);
+        bodyRow->addWidget(content, 1);
     }
+    root->addWidget(contentScroll(body), 1);
     return contentV;
 }
 
@@ -273,9 +372,103 @@ protected:
 inline QFrame *commandBar(QHBoxLayout **layoutOut = nullptr)
 {
     Aero::Strip *bar = Aero::commandBar(Explorer::Art::CommandBar);
+    bar->row()->setContentsMargins(5, 0, 8, 0);
     if (layoutOut)
         *layoutOut = bar->row();
     return bar;
+}
+
+// The line above a command bar that has a page's title over it. Under the glass
+// of the window there is none, and so none in the artwork
+class CommandBarRule : public QWidget {
+public:
+    explicit CommandBarRule(QWidget *bar) : QWidget(bar)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        bar->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize)
+            setGeometry(0, 0, parentWidget()->width(), 1);
+        return QWidget::eventFilter(watched, event);
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter(this).fillRect(rect(), QColor(0xCD, 0xDA, 0xEA));
+    }
+};
+
+// Change your view with its menu, which Win7 opens from the icon and from the
+// arrow beside it. Returns the icon's button, as the icon follows the view
+inline QToolButton *addViewButton(QHBoxLayout *row, QMenu *menu, const QIcon &icon)
+{
+    QToolButton *view = Aero::commandBarButton(icon, QStringLiteral("Change your view"));
+    const QColor arrowColor(0x1E, 0x39, 0x5B);
+    // In the middle of a picture as large as the button's icons, which would
+    // otherwise stretch it
+    const QPixmap arrowPicture = Aero::arrowPixmap(Qt::DownArrow, arrowColor, 7);
+    const QSizeF arrowSize = arrowPicture.deviceIndependentSize();
+    const qreal ratio = arrowPicture.devicePixelRatio();
+    QPixmap canvas(QSize(16, 16) * ratio);
+    canvas.setDevicePixelRatio(ratio);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas);
+        painter.drawPixmap(QPointF((16 - arrowSize.width()) / 2,
+                                   (16 - arrowSize.height()) / 2), arrowPicture);
+    }
+    QToolButton *arrow = Aero::commandBarButton(QIcon(canvas),
+                                                QStringLiteral("More options"));
+    for (QToolButton *button : { view, arrow }) {
+        button->setPopupMode(QToolButton::InstantPopup);
+        button->setMenu(menu);
+        row->addWidget(button);
+    }
+    return view;
+}
+
+// Help, which is Explorer's About window
+inline void addHelpButton(QHBoxLayout *row, QWidget *page)
+{
+    QToolButton *help = Aero::commandBarButton(
+        Aero::themeIcon({"help-browser", "system-help", "help-contents"}),
+        QStringLiteral("Help"));
+    QObject::connect(help, &QToolButton::clicked, page, [page]() {
+        AboutDialog dialog(page);
+        dialog.exec();
+    });
+    row->addWidget(help);
+}
+
+// The title of a page with a list, and the line under it when there is one,
+// as far from everything as on Win7
+inline void addListTitle(QVBoxLayout *page, const QString &title,
+                         const QString &instruction = {})
+{
+    auto *block = new QVBoxLayout;
+    block->setContentsMargins(33, 0, 12, 0);
+    block->setSpacing(0);
+    QLabel *heading = pageTitle(title);
+    // Cut off in a narrow window, rather than making the whole page scroll
+    heading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    if (instruction.isEmpty()) {
+        heading->setFixedHeight(54);
+        block->addWidget(heading);
+    } else {
+        block->addSpacing(19);
+        heading->setFixedHeight(22);
+        block->addWidget(heading);
+        block->addSpacing(13);
+        QLabel *text = Aero::label(instruction);
+        text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        text->setFixedHeight(16);
+        block->addWidget(text);
+        block->addSpacing(18);
+    }
+    page->addLayout(block);
 }
 
 // The command bar's right-hand buttons, Explorer's Change your view and Help

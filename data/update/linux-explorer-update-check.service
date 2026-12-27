@@ -1,0 +1,7 @@
+[Unit]
+Description=Linux Update check for updates
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/explorer --check-updates

@@ -1,169 +1,59 @@
 #include "ui/control/pages/PersonalizationPage.h"
-#include "ui/control/Commands.h"
-#include "ui/control/Commands.h"
-#include "ui/control/Win7Ui.h"
-#include "ui/control/IconHelper.h"
-#include "ui/control/Win7Ui.h"
 
-#include <QScrollArea>
-#include <QLabel>
-#include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QGridLayout>
-#include <QFrame>
-#include <QFont>
-#include <QDir>
-#include <QFileInfo>
-#include <QSettings>
-#include <QStandardPaths>
-#include <QProcess>
-#include <QPainter>
-#include <QPainterPath>
-#include <QPixmap>
-#include <QSet>
-#include <QMouseEvent>
-#include <QEvent>
-#include <algorithm>
+#include "MessageBoxes.h"
+#include "aero/icons.h"
 #include "aero/palette.h"
+#include "aero/sounds.h"
+#include "aero/text.h"
+#include "model/control/ThemePictures.h"
+#include "ui/control/Commands.h"
+#include "ui/control/TaskLinks.h"
+#include "ui/control/ThemeList.h"
+#include "ui/control/Win7Ui.h"
+#include "ui/control/dialogs/ThemePicturesDialog.h"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QEvent>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QPainter>
+#include <QVBoxLayout>
 
 namespace ControlPanel {
 
-// Data gathering
-// Parse a "r,g,b" (optionally with a trailing alpha) triple into a QColor
-static QColor parseRgb(const QString &value, const QColor &fallback)
+namespace {
+
+// Measured on Win7's page
+const int IconHeight = 48;
+const int BackgroundWidth = 72;
+
+// Win7's sign for "None" over a faded icon
+QPixmap crossedOut(const QPixmap &icon)
 {
-    const QStringList parts = value.split(QLatin1Char(','), Qt::SkipEmptyParts);
-    if (parts.size() < 3)
-        return fallback;
-    return QColor(parts[0].trimmed().toInt(),
-                  parts[1].trimmed().toInt(),
-                  parts[2].trimmed().toInt());
-}
-
-QList<PersonalizationPage::Scheme> PersonalizationPage::gatherSchemes()
-{
-    QList<Scheme> schemes;
-    QSet<QString> seenIds;
-
-    // Search every standard data dir's color-schemes folder; a user scheme in
-    // ~/.local/share shadows a system one of the same id
-    QStringList dirs;
-    for (const QString &base :
-         QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
-        dirs << base + QStringLiteral("/color-schemes");
-
-    for (const QString &dirPath : dirs) {
-        QDir dir(dirPath);
-        if (!dir.exists())
-            continue;
-        const QStringList files = dir.entryList({QStringLiteral("*.colors")},
-                                                QDir::Files, QDir::Name);
-        for (const QString &file : files) {
-            const QString id = QFileInfo(file).completeBaseName();
-            if (seenIds.contains(id))
-                continue;
-            seenIds.insert(id);
-
-            QSettings ini(dir.filePath(file), QSettings::IniFormat);
-            Scheme s;
-            s.id = id;
-            s.name = ini.value(QStringLiteral("General/Name"), id).toString();
-
-            s.window = parseRgb(
-                ini.value(QStringLiteral("Colors:Window/BackgroundNormal"))
-                    .toString(), QColor("#F0F0F0"));
-            s.view = parseRgb(
-                ini.value(QStringLiteral("Colors:View/BackgroundNormal"))
-                    .toString(), QColor("#FFFFFF"));
-            s.accent = parseRgb(
-                ini.value(QStringLiteral("Colors:Selection/BackgroundNormal"))
-                    .toString(), QColor("#3399FF"));
-            s.titlebar = parseRgb(
-                ini.value(QStringLiteral("WM/activeBackground")).toString(),
-                s.window);
-            s.text = parseRgb(
-                ini.value(QStringLiteral("Colors:Window/ForegroundNormal"))
-                    .toString(), QColor("#202020"));
-
-            schemes << s;
-        }
-    }
-
-    std::sort(schemes.begin(), schemes.end(),
-              [](const Scheme &a, const Scheme &b) {
-                  return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
-              });
-    return schemes;
-}
-
-QString PersonalizationPage::currentSchemeId()
-{
-    // The active scheme id lives in kdeglobals [General] ColorScheme
-    QProcess proc;
-    proc.start(QStringLiteral("kreadconfig6"),
-               { QStringLiteral("--group"), QStringLiteral("General"),
-                 QStringLiteral("--key"), QStringLiteral("ColorScheme") });
-    if (proc.waitForFinished(2000)) {
-        const QString id = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-        if (!id.isEmpty())
-            return id;
-    }
-    return QString();
-}
-
-// Paint a miniature window preview from the scheme's own colours
-QPixmap PersonalizationPage::swatchPixmap(const Scheme &scheme) const
-{
-    const int swatchWidth = 116;
-    const int swatchHeight = 78;
-    QPixmap pm(swatchWidth, swatchHeight);
-    pm.fill(Qt::transparent);
-
-    QPainter painter(&pm);
+    QPixmap pixmap(icon.size());
+    pixmap.setDevicePixelRatio(icon.devicePixelRatio());
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-
-    // Window body
-    QRectF body(0.5, 0.5, swatchWidth - 1, swatchHeight - 1);
-    painter.setPen(QPen(QColor("#7F7F7F"), 1));
-    painter.setBrush(scheme.window);
-    painter.drawRoundedRect(body, 3, 3);
-
-    // Title bar band
-    QRectF title(1, 1, swatchWidth - 2, 16);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(scheme.titlebar);
-    QPainterPath titlePath;
-    titlePath.addRoundedRect(title, 3, 3);
-    // Square off the bottom of the titlebar so only the top corners are round
-    titlePath.addRect(QRectF(1, 9, swatchWidth - 2, 8));
-    painter.drawPath(titlePath.simplified());
-
-    // Three faux window buttons
-    painter.setBrush(QColor(255, 255, 255, 150));
-    for (int i = 0; i < 3; ++i)
-        painter.drawEllipse(QPointF(swatchWidth - 10 - i * 8, 9), 2.2, 2.2);
-
-    // Content view with a highlighted "selected" row in the accent colour
-    QRectF view(9, 24, swatchWidth - 18, swatchHeight - 33);
-    painter.setPen(QPen(QColor(0, 0, 0, 40), 1));
-    painter.setBrush(scheme.view);
-    painter.drawRect(view);
-
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(scheme.accent);
-    painter.drawRect(QRectF(view.left() + 4, view.top() + 6, view.width() - 8, 9));
-
-    // A couple of faux text lines in the foreground colour
-    QColor line = scheme.text;
-    line.setAlpha(120);
-    painter.setBrush(line);
-    painter.drawRect(QRectF(view.left() + 4, view.top() + 21, view.width() - 24, 4));
-    painter.drawRect(QRectF(view.left() + 4, view.top() + 29, view.width() - 36, 4));
-
-    return pm;
+    painter.setOpacity(0.6);
+    painter.drawPixmap(0, 0, icon);
+    painter.setOpacity(1);
+    const QPointF middle(IconHeight / 2.0, IconHeight / 2.0);
+    const double radius = 11.5;
+    const QPointF slant(radius * 0.7, radius * 0.7);
+    for (const auto &[color, width] : { std::pair(QColor(0x8E, 0x1E, 0x12), 6.0),
+                                        std::pair(QColor(0xE2, 0x4A, 0x34), 4.0) }) {
+        painter.setPen(QPen(color, width));
+        painter.drawEllipse(middle, radius, radius);
+        painter.drawLine(middle - slant, middle + slant);
+    }
+    return pixmap;
 }
 
-// Sidebar
+} // namespace
+
 QList<SidebarLink> PersonalizationPage::sidebarLinks()
 {
     return {
@@ -182,168 +72,337 @@ QList<SidebarLink> PersonalizationPage::sidebarSeeAlso()
     };
 }
 
-// Page
 PersonalizationPage::PersonalizationPage(QScrollArea *sidebar, QWidget *parent)
     : QWidget(parent)
 {
-    m_schemes   = gatherSchemes();
-    m_currentId = currentSchemeId();
+    auto *contentV = Win7::pageScaffold(this, sidebar, /*bottomMargin=*/10);
+    new Win7::CornerHelpIcon(contentV);
+    // The list reaches further to the right than other pages' text
+    QMargins margins = contentV->contentsMargins();
+    margins.setRight(14);
+    contentV->setContentsMargins(margins);
 
-    // Windows 7 lays the content out at a fixed width and leaves the rest of
-    // the window blank on the right rather than stretching to fill it
-    auto *contentV = Win7::pageScaffold(this, sidebar, /*bottomMargin=*/20,
-                                        /*fixedWidth=*/700);
-
-    // Page title
     contentV->addWidget(
         Win7::pageTitle("Change the visuals and sounds on your computer"));
-    contentV->addSpacing(6);
-
-    auto *intro = Aero::label(
+    contentV->addSpacing(8);
+    contentV->addWidget(Win7::wrappedLabel(
         "Click a theme to change the desktop background, window color, sounds, "
-        "and screen saver all at once.", 9, "#1A1A1A");
-    intro->setWordWrap(true);
-    contentV->addWidget(intro);
-    contentV->addSpacing(14);
+        "and screen saver all at once."));
+    contentV->addSpacing(5);
 
-    // Section heading with a hairline rule
-    auto addHeading = [&](const QString &text) {
-        contentV->addLayout(
-            Win7::sectionHeading(text, nullptr, nullptr, Aero::Palette::Text));
-        contentV->addSpacing(10);
-    };
-
-    addHeading(QStringLiteral("Aero Themes (%1)").arg(m_schemes.size()));
-
-    // Swatch grid: four themes per row
-    auto *grid = new QGridLayout;
-    grid->setContentsMargins(6, 0, 0, 0);
-    grid->setHorizontalSpacing(16);
-    grid->setVerticalSpacing(14);
-
-    const int columns = 4;
-    for (int i = 0; i < m_schemes.size(); ++i) {
-        const Scheme &s = m_schemes[i];
-
-        auto *cell = new QFrame;
-        cell->setObjectName("themeCell");
-        cell->setCursor(Qt::PointingHandCursor);
-        auto *cellV = new QVBoxLayout(cell);
-        cellV->setContentsMargins(4, 4, 4, 4);
-        cellV->setSpacing(3);
-
-        auto *swatch = new QLabel;
-        swatch->setPixmap(swatchPixmap(s));
-        swatch->setFixedSize(116, 78);
-        swatch->setStyleSheet("background: transparent;");
-        cellV->addWidget(swatch, 0, Qt::AlignHCenter);
-
-        auto *name = new QLabel(s.name);
-        Aero::setPointSize(name, 8);
-        name->setAlignment(Qt::AlignHCenter);
-        name->setWordWrap(true);
-        name->setFixedWidth(120);
-        name->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
-        cellV->addWidget(name, 0, Qt::AlignHCenter);
-
-        cell->installEventFilter(this);
-        m_frameToIndex.insert(cell, i);
-        m_frames << cell;
-
-        grid->addWidget(cell, i / columns, i % columns, Qt::AlignTop);
-    }
-    contentV->addLayout(grid);
+    // The border goes around the scroll bar too, which a style may leave out
+    // when it is the list's own
+    auto *border = new QFrame;
+    border->setObjectName("themeBorder");
+    border->setStyleSheet("#themeBorder { border: 1px solid #646464; }");
+    auto *borderV = new QVBoxLayout(border);
+    borderV->setContentsMargins(1, 1, 1, 1);
+    m_list = new ThemeList;
+    m_list->setMinimumHeight(200);
+    borderV->addWidget(m_list);
+    contentV->addWidget(border, 1);
     contentV->addSpacing(20);
 
-    // Bottom action row: the four Windows Personalization shortcuts
-    auto *actionsRow = new QHBoxLayout;
-    actionsRow->setContentsMargins(6, 0, 0, 0);
-    actionsRow->setSpacing(24);
+    auto *row = new QHBoxLayout;
+    row->setSpacing(0);
+    m_background = addSetting(row, "Desktop Background", [this]() {
+        launchDetached(this, kcm("kcm_wallpaper"));
+    });
+    m_color = addSetting(row, "Window Color", [this]() {
+        launchDetached(this, windowColorCommand(m_current.glass.isValid()));
+    });
+    m_sounds = addSetting(row, "Sounds", [this]() {
+        emit soundsRequested();
+        refresh();
+    });
+    // Plasma has none any more, only a lock screen with a picture
+    m_screenSaver = addSetting(row, "Screen Saver", [this]() {
+        launchDetached(this, kcm("kcm_screenlocker"));
+    });
+    contentV->addLayout(row);
 
-    auto addAction = [&](const QString &iconName, const QString &text,
-                         const QStringList &cmd) {
-        auto *col = new QVBoxLayout;
-        col->setContentsMargins(0, 0, 0, 0);
-        col->setSpacing(4);
+    const QSize iconSize(IconHeight, IconHeight);
+    m_sounds.icon->setPixmap(
+        Aero::themeIcon({"library-music", "preferences-desktop-sound"})
+            .pixmap(iconSize, devicePixelRatioF()));
+    m_screenSaver.icon->setPixmap(crossedOut(
+        Aero::themeIcon({"preferences-desktop-screensaver", "video-display"})
+            .pixmap(iconSize, devicePixelRatioF())));
+    m_screenSaver.value->setText("None");
 
-        auto *icon = new QLabel;
-        icon->setFixedSize(32, 32);
-        icon->setPixmap(Aero::themeIcon({iconName.toUtf8().constData(),
-                                    "preferences-desktop"}).pixmap(32, 32));
-        icon->setStyleSheet("background: transparent;");
-        col->addWidget(icon, 0, Qt::AlignHCenter);
+    connect(m_list, &ThemeList::themeClicked, this, &PersonalizationPage::chooseTheme);
+    connect(m_list, &ThemeList::deleteRequested, this, &PersonalizationPage::deleteTheme);
+    connect(m_list, &ThemeList::picturesReady, this, &PersonalizationPage::showSettings);
 
-        auto *link = Win7::link(text);
-        link->setAlignment(Qt::AlignHCenter);
-        QObject::connect(link, &Aero::LinkLabel::clicked, this, [this, cmd]() {
-            launchDetached(this, cmd);
-        });
-        col->addWidget(link, 0, Qt::AlignHCenter);
-
-        actionsRow->addLayout(col);
-    };
-
-    addAction("preferences-desktop-wallpaper", "Desktop\nBackground",
-              { "kcmshell6", "kcm_wallpaper" });
-    addAction("preferences-desktop-color", "Window\nColor",
-              { "kcmshell6", "kcm_colors" });
-    addAction("preferences-desktop-sound", "Sounds",
-              { "kcmshell6", "kcm_soundtheme" });
-    addAction("preferences-desktop-screensaver", "Screen\nSaver",
-              { "kcmshell6", "kcm_screenlocker" });
-    actionsRow->addStretch(1);
-
-    contentV->addLayout(actionsRow);
-    contentV->addStretch(1);
-
-    refreshHighlight();
+    refresh();
 }
 
-void PersonalizationPage::applyScheme(int index)
+PersonalizationPage::~PersonalizationPage()
 {
-    if (index < 0 || index >= m_schemes.size())
+    // Leaving the page while a theme fades in must not leave the cursor behind
+    setApplying(false);
+}
+
+PersonalizationPage::Setting PersonalizationPage::addSetting(
+    QHBoxLayout *row, const QString &name, const std::function<void()> &open)
+{
+    Setting setting;
+    auto *cell = new Win7::ClickableWidget;
+    cell->setCursor(Qt::PointingHandCursor);
+    cell->onClick = open;
+    auto *column = new QVBoxLayout(cell);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(4);
+
+    setting.icon = new QLabel;
+    setting.icon->setFixedHeight(IconHeight);
+    setting.icon->setAlignment(Qt::AlignCenter);
+    column->addWidget(setting.icon);
+
+    // The whole cell takes the click, so these let it through
+    QLabel *link = Aero::label(name, 9, Aero::Palette::LinkText);
+    link->setAlignment(Qt::AlignCenter);
+    link->setAttribute(Qt::WA_TransparentForMouseEvents);
+    column->addWidget(link);
+
+    setting.value = Aero::label(QString(), 9, Aero::Palette::MutedText);
+    setting.value->setAlignment(Qt::AlignCenter);
+    setting.value->setAttribute(Qt::WA_TransparentForMouseEvents);
+    // A long name is cut off rather than pushing the others aside
+    setting.value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    column->addWidget(setting.value);
+
+    row->addWidget(cell, 1);
+    return setting;
+}
+
+bool PersonalizationPage::event(QEvent *event)
+{
+    if (event->type() == QEvent::WindowActivate && m_loaded)
+        refresh();
+    return QWidget::event(event);
+}
+
+void PersonalizationPage::refresh()
+{
+    // The settings are half changed until a theme is all applied
+    if (m_applying)
         return;
-    const Scheme &s = m_schemes[index];
-    // plasma-apply-colorscheme writes the user's own config; no polkit needed
-    QProcess::startDetached(QStringLiteral("plasma-apply-colorscheme"),
-                            { s.id });
-    m_currentId = s.id;
-    refreshHighlight();
+    const DesktopTheme now = DesktopThemes::current();
+    // Not sameSettings alone, which lets an unknown background match any
+    const bool changed = !m_loaded || !DesktopThemes::sameSettings(now, m_current)
+        || now.wallpapers.isEmpty() != m_current.wallpapers.isEmpty();
+    m_current = now;
+    m_loaded = true;
+    if (changed)
+        fillList();
+    showSettings();
 }
 
-void PersonalizationPage::refreshHighlight()
+void PersonalizationPage::fillList()
 {
-    for (auto it = m_frameToIndex.constBegin();
-         it != m_frameToIndex.constEnd(); ++it) {
-        auto *frame = qobject_cast<QFrame *>(const_cast<QObject *>(it.key()));
-        if (!frame)
-            continue;
-        const bool current = (m_schemes[it.value()].id == m_currentId);
-        if (current) {
-            frame->setStyleSheet("#themeCell { background: #DCEBFB; border: 1px solid #7DA2CE;"
-                                 " border-radius: 3px; }");
-        } else {
-            frame->setStyleSheet("#themeCell { background: transparent;"
-                                 " border: 1px solid transparent; }");
+    QList<DesktopTheme> mine = DesktopThemes::mine();
+    QList<DesktopTheme> aero = DesktopThemes::aero();
+    const QList<DesktopTheme> global = DesktopThemes::global();
+
+    // A theme that keeps the background is shown with the one there is
+    const QStringList background = m_current.pictures();
+
+    // The unsaved theme never counts, as it is the settings themselves
+    const DesktopTheme *match = nullptr;
+    const std::initializer_list<const QList<DesktopTheme> *> lists = { &mine, &aero, &global };
+    for (const QList<DesktopTheme> *list : lists) {
+        for (const DesktopTheme &theme : *list) {
+            if (!match && theme.id != DesktopThemes::unsavedId()
+                && DesktopThemes::sameSettings(theme, m_current))
+                match = &theme;
         }
+    }
+    DesktopTheme::Kind currentKind = DesktopTheme::Kind::Mine;
+    QString currentId = DesktopThemes::unsavedId();
+    if (match) {
+        currentKind = match->kind;
+        currentId = match->id;
+    } else {
+        // Changed settings take the place of the last unsaved theme
+        mine.removeIf([](const DesktopTheme &theme) {
+            return theme.id == DesktopThemes::unsavedId();
+        });
+        mine.prepend(m_current);
+    }
+
+    auto *links = new QWidget;
+    auto *linkRow = new QHBoxLayout(links);
+    linkRow->setContentsMargins(0, 0, 10, 0);
+    linkRow->setSpacing(28);
+    if (!match) {
+        Aero::LinkLabel *save = Win7::link("Save theme");
+        connect(save, &Aero::LinkLabel::clicked,
+                this, &PersonalizationPage::saveTheme, Qt::QueuedConnection);
+        linkRow->addWidget(save);
+    }
+    // The themes online are global themes, which the download window applies at
+    // a click. Next to AeroThemePlasma only backgrounds are safe to get
+    const bool onlyBackgrounds = DesktopThemes::hasAeroThemePlasma();
+    Aero::LinkLabel *more = Win7::link(onlyBackgrounds
+                                           ? "Get more backgrounds online"
+                                           : "Get more themes online");
+    connect(more, &Aero::LinkLabel::clicked, this, [this, onlyBackgrounds]() {
+        launchDetached(this, { "knewstuff-dialog6",
+                               onlyBackgrounds
+                                   ? "/usr/share/knsrcfiles/wallpaper.knsrc"
+                                   : "/usr/share/knsrcfiles/lookandfeel.knsrc" });
+    });
+    linkRow->addWidget(more);
+
+    m_list->clear();
+    m_list->addGroup("My Themes", mine, links);
+    if (!aero.isEmpty()) {
+        Aero::LinkLabel *pictures = nullptr;
+        if (ThemePictures::missing()) {
+            pictures = Win7::link("Get the Windows 7 pictures");
+            pictures->setContentsMargins(0, 0, 10, 0);
+            connect(pictures, &Aero::LinkLabel::clicked,
+                    this, &PersonalizationPage::getPictures, Qt::QueuedConnection);
+        }
+        m_list->addGroup("Aero Themes", aero, pictures);
+    }
+    if (!global.isEmpty())
+        m_list->addGroup("Basic and High Contrast Themes", global);
+    m_list->setCurrentBackground(background);
+    m_list->finish();
+    m_list->setCurrent(currentKind, currentId);
+}
+
+void PersonalizationPage::showSettings()
+{
+    auto setValue = [](const Setting &setting, const QString &text) {
+        setting.value->setText(text);
+        setting.value->setToolTip(text);
+    };
+    setValue(m_background, DesktopThemes::wallpaperName(m_current));
+    setValue(m_color, DesktopThemes::colorName(m_current));
+    setValue(m_sounds, DesktopThemes::soundName(m_current));
+
+    const qreal ratio = devicePixelRatioF();
+    const QImage picture = m_list->picture(m_current.pictures().value(0));
+    if (picture.isNull()) {
+        m_background.icon->setPixmap(
+            Aero::themeIcon({"preferences-desktop-wallpaper"})
+                .pixmap(QSize(IconHeight, IconHeight), ratio));
+    } else {
+        const QSize size(BackgroundWidth, IconHeight);
+        QPixmap pixmap(size * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRect(QPoint(0, 0), size), picture);
+        painter.end();
+        m_background.icon->setPixmap(pixmap);
+    }
+
+    if (m_current.glass.isValid()) {
+        QPixmap pixmap(QSize(IconHeight, IconHeight) * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        paintGlassSquare(painter, QRectF(0.5, 0.5, IconHeight - 1, IconHeight - 1),
+                         m_current.glass);
+        painter.end();
+        m_color.icon->setPixmap(pixmap);
+    } else {
+        m_color.icon->setPixmap(
+            Aero::themeIcon({"preferences-desktop-display-color",
+                             "preferences-desktop-color"})
+                .pixmap(QSize(IconHeight, IconHeight), ratio));
     }
 }
 
-bool PersonalizationPage::eventFilter(QObject *watched, QEvent *event)
+void PersonalizationPage::chooseTheme(const DesktopTheme &theme)
 {
-    if (event->type() == QEvent::MouseButtonPress
-        || event->type() == QEvent::MouseButtonDblClick) {
-        auto it = m_frameToIndex.constFind(watched);
-        if (it != m_frameToIndex.constEnd()) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (me->button() == Qt::LeftButton) {
-                applyScheme(it.value());
-                return true;
-            }
+    if (m_applying)
+        return;
+
+    // Settings that belong to no theme are kept, so they can be had back. A
+    // theme that keeps the background doesn't bring it back, so then another
+    // has to have it
+    m_current = DesktopThemes::current();
+    bool knownSettings = false;
+    bool knownBackground = m_current.wallpapers.isEmpty();
+    for (const QList<DesktopTheme> &list : { DesktopThemes::mine(), DesktopThemes::aero(),
+                                             DesktopThemes::global() }) {
+        for (const DesktopTheme &other : list) {
+            if (DesktopThemes::sameBackground(other, m_current))
+                knownBackground = true;
+            if (other.id != DesktopThemes::unsavedId()
+                && DesktopThemes::sameSettings(other, m_current))
+                knownSettings = true;
         }
     }
-    return QWidget::eventFilter(watched, event);
+    if (!(knownSettings && knownBackground) && theme.id != DesktopThemes::unsavedId())
+        DesktopThemes::save(m_current);
+
+    // Busy until the new background has faded in, as in Win7
+    setApplying(true);
+    m_list->setCurrent(theme.kind, theme.id);
+    DesktopThemes::apply(theme, this, []() {
+        // The new theme's own, as its sounds are in place by now
+        Aero::playSound("Change Theme");
+    }, [this](const QString &error) {
+        setApplying(false);
+        if (!error.isEmpty()) {
+            MessageBoxes::showError(this, "Personalization",
+                                    "The theme could not be applied.", error);
+        }
+        refresh();
+    });
+}
+
+void PersonalizationPage::setApplying(bool applying)
+{
+    if (applying == m_applying)
+        return;
+    m_applying = applying;
+    // Over all of Explorer, not just this page
+    if (applying)
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+    else
+        QApplication::restoreOverrideCursor();
+}
+
+void PersonalizationPage::getPictures()
+{
+    ThemePicturesDialog dialog(this);
+    if (dialog.exec() == QDialog::Accepted)
+        fillList();
+}
+
+void PersonalizationPage::saveTheme()
+{
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, "Save Theme As", "Theme name:",
+                                               QLineEdit::Normal, QString(),
+                                               &accepted).trimmed();
+    if (!accepted || name.isEmpty())
+        return;
+
+    DesktopTheme theme = m_current;
+    theme.name = name;
+    // Replaces one of the same name, and is otherwise new
+    theme.id = QString::number(QDateTime::currentMSecsSinceEpoch());
+    for (const DesktopTheme &other : DesktopThemes::mine()) {
+        if (other.id != DesktopThemes::unsavedId() && other.name == name)
+            theme.id = other.id;
+    }
+    DesktopThemes::save(theme);
+    DesktopThemes::remove(DesktopThemes::unsavedId());
+    fillList();
+}
+
+void PersonalizationPage::deleteTheme(const DesktopTheme &theme)
+{
+    DesktopThemes::remove(theme.id);
+    fillList();
 }
 
 } // namespace ControlPanel

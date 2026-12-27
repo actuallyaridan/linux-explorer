@@ -11,9 +11,10 @@ class QScrollArea;
 class QTreeWidget;
 class QLabel;
 
-class DetailsPane;
 
 namespace ControlPanel {
+
+class SummaryPane;
 
 // The "Installed Updates" detail page, a Linux-flavoured take on the Windows 7
 // "Programs and Features > Installed Updates" (Uninstall an update) screen
@@ -31,6 +32,13 @@ public:
     // Left-nav entries shown by MainWindow's subpage sidebar
     static QList<SidebarLink> sidebarLinks();
     static QList<SidebarLink> sidebarSeeAlso();
+
+    // Shows only the updates with this in their name, for the search box
+    void setFilter(const QString &text);
+
+signals:
+    // Organize, Folder and search options
+    void folderOptionsRequested();
 
 private:
     // One installed update: the latest recorded upgrade of a package
@@ -56,8 +64,10 @@ private:
     // Fill the tree from gathered data, replacing the "Searching..." placeholder
     void populate(const QList<UpdateInfo> &updates);
 
-    QTreeWidget *m_tree     = nullptr;
-    DetailsPane *m_details = nullptr;
+    QTreeWidget *m_tree = nullptr;
+    SummaryPane *m_details = nullptr;
+    QString m_filter;
+    bool m_loading = true;
 };
 
 } // namespace ControlPanel

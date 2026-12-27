@@ -8,7 +8,8 @@ class QCheckBox;
 namespace ControlPanel {
 
 // The "Control Panel Settings" dialog, opened by clicking the distributor logo
-// on the System page. A branding-style dropdown (real distro vs fake "Windows 7"
+// on the System page in Control Panel only mode. In the other modes the same
+// settings are in Explorer's options, on the View tab. A branding-style dropdown (real distro vs fake "Windows 7"
 // identity, name, logo, copyright) plus one checkbox that renames every
 // "Linux X" mention to "Windows X"
 //

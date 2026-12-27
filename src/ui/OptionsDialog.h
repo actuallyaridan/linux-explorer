@@ -85,6 +85,7 @@ private:
     QTreeWidgetItem *m_notifyUnmounted = nullptr;
     QTreeWidgetItem *m_friendlyMode = nullptr;
     QTreeWidgetItem *m_windowsNames = nullptr;
+    QTreeWidgetItem *m_windowsEdition = nullptr;
 
     // Search
     QRadioButton *m_namesOnly = nullptr;

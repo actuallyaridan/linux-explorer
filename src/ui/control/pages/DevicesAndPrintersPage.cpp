@@ -4,7 +4,6 @@
 #include "ui/control/IconHelper.h"
 #include "ui/control/Commands.h"
 #include "ui/control/Win7Ui.h"
-#include "ui/control/Win7Ui.h"
 
 #include "model/control/SysfsScanner.h"
 #include "model/control/DeviceUtils.h"
@@ -15,25 +14,41 @@
 #include <QFrame>
 #include <QListWidget>
 #include <QListWidgetItem>
-#include <QFont>
+#include <QApplication>
+#include <QPainter>
+#include <QScrollArea>
+#include <QStyledItemDelegate>
+#include <QTextLayout>
 #include <QSysInfo>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QDesktopServices>
 #include <QUrl>
-#include "aero/palette.h"
+#include "Assets.h"
 #include "aero/artwork.h"
+#include "aero/buttons.h"
+#include "aero/palette.h"
+#include "aero/text.h"
 
 namespace ControlPanel {
 
 namespace {
 
-constexpr int kTileIcon = 40;
-constexpr QSize kTileSize(96, 76);
+// Win7 fixes this folder at large icons, two lines of name under each
+constexpr int kTileIcon = 96;
+constexpr int kTileWidth = 110;
+constexpr int kTilePadding = 3;
+constexpr int kTileTextGap = 2;
+constexpr int kNameLines = 2;
+// The green tick on the default printer
+constexpr int kTickSize = 24;
+
 // Index into m_devices/m_printers
 constexpr int kRoleIndex   = Qt::UserRole;
 // Bool: is this a printer tile?
 constexpr int kRolePrinter = Qt::UserRole + 1;
+// Bool: is this the default printer?
+constexpr int kRoleDefault = Qt::UserRole + 2;
 
 // Source scanner category -> {Win7 category label, icon}. The order here is the
 // order tiles appear under "Devices". Only these categories surface in the
@@ -48,12 +63,139 @@ const QVector<QPair<QString, QPair<QString, QString>>> kDeviceCatOrder = {
     { "Game controllers",                { "Game controller", "input-gaming" } },
 };
 
-// A command-bar link: black by default, blue underline on hover (the Explorer
-// toolbar style), reusing Aero::LinkLabel's click plumbing
-Aero::LinkLabel *commandLink(const QString &text) {
-    auto *link = Win7::link(text);
-    link->setColors("#1A1A1A", Aero::Palette::LinkHover);
-    return link;
+QSize tileSize(const QFontMetrics &metrics) {
+    const int textHeight = metrics.lineSpacing() * kNameLines;
+    const int height =
+        kTilePadding * 2 + kTileIcon + kTileTextGap + textHeight;
+    return QSize(kTileWidth, height);
+}
+
+// A device's name centred under its icon, the last line cut short with an
+// ellipsis when the name needs more lines than there are
+void paintName(QPainter *painter, const QRect &area, const QString &name) {
+    const QFontMetrics metrics = painter->fontMetrics();
+
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    QTextLayout layout(name, painter->font());
+    layout.setTextOption(option);
+    layout.beginLayout();
+    int y = area.top();
+    for (int i = 0; i < kNameLines; ++i) {
+        QTextLine line = layout.createLine();
+        if (!line.isValid())
+            break;
+        line.setLineWidth(area.width());
+
+        QString text;
+        if (i == kNameLines - 1) {
+            const QString rest = name.mid(line.textStart());
+            text = metrics.elidedText(rest, Qt::ElideRight, area.width());
+        } else {
+            text = name.mid(line.textStart(), line.textLength()).trimmed();
+        }
+
+        const QRect lineRect(area.left(), y, area.width(), metrics.height());
+        painter->drawText(lineRect, Qt::AlignHCenter | Qt::AlignTop, text);
+        y += metrics.lineSpacing();
+    }
+    layout.endLayout();
+}
+
+// One device: a large icon with its name below. The style draws the highlight,
+// so it matches the selection everywhere else in Explorer
+class TileDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem &option,
+                   const QModelIndex &) const override {
+        return tileSize(option.fontMetrics);
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QIcon icon = opt.icon;
+        const QString name = opt.text;
+
+        opt.text.clear();
+        opt.icon = QIcon();
+        opt.features &= ~QStyleOptionViewItem::HasDecoration;
+        QStyle *style = QApplication::style();
+        if (opt.widget)
+            style = opt.widget->style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const QRect body = option.rect.adjusted(kTilePadding, kTilePadding,
+                                                -kTilePadding, -kTilePadding);
+        const QRect iconRect(body.left() + (body.width() - kTileIcon) / 2,
+                             body.top(), kTileIcon, kTileIcon);
+        icon.paint(painter, iconRect);
+
+        if (index.data(kRoleDefault).toBool()) {
+            const QRect tickRect(iconRect.left(),
+                                 iconRect.bottom() + 1 - kTickSize,
+                                 kTickSize, kTickSize);
+            resolveIcon("emblem-default").paint(painter, tickRect);
+        }
+
+        painter->save();
+        painter->setFont(opt.font);
+        painter->setPen(Aero::Palette::rgb(Aero::Palette::Text));
+        const QRect nameRect =
+            body.adjusted(0, kTileIcon + kTileTextGap, 0, 0);
+        paintName(painter, nameRect, name);
+        painter->restore();
+    }
+};
+
+// One group's tiles. The page scrolls as a whole, so the list is always as tall
+// as its rows need and never scrolls by itself
+class TileList : public QListWidget {
+public:
+    TileList() {
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    }
+
+    QSize sizeHint() const override {
+        const QSize cell = gridSize();
+        const int perRow = qMax(1, viewport()->width() / cell.width());
+        // Rounded up, so a part filled last row still counts
+        const int rows = (count() + perRow - 1) / perRow;
+        return QSize(cell.width(), rows * cell.height());
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QListWidget::resizeEvent(event);
+        updateGeometry();
+    }
+};
+
+// A plain command on the bar, with the pill behind it on hover
+Aero::MenuButton *commandButton(const QString &text) {
+    auto *button = new Aero::MenuButton(text);
+    button->setShowArrow(false);
+    button->setPopupMode(QToolButton::DelayedPopup);
+    return button;
+}
+
+// The folder's own icon in the details pane, a camera in front of a printer
+QIcon folderIcon() {
+    constexpr int kSize = 128;
+    constexpr int kCamera = 76;
+    QPixmap pixmap(kSize, kSize);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    resolveIcon("printer").paint(&painter, QRect(0, 0, kSize, kSize));
+    const int corner = kSize - kCamera;
+    resolveIcon("camera-photo").paint(&painter,
+                                      QRect(corner, corner, kCamera, kCamera));
+    return QIcon(pixmap);
 }
 
 } // namespace
@@ -84,13 +226,13 @@ DevicesAndPrintersPage::DevicesAndPrintersPage(QWidget *parent)
     // Command bar (the shared ribbon strip)
     QHBoxLayout *cmdLayout = nullptr;
     auto *cmdBar = Win7::commandBar(&cmdLayout);
-    cmdLayout->setContentsMargins(12, 0, 12, 0);
-    cmdLayout->setSpacing(16);
-    auto *addDevice = commandLink("Add a device");
-    auto *addPrinter = commandLink("Add a printer");
-    connect(addDevice, &Aero::LinkLabel::clicked,
+    cmdLayout->setContentsMargins(9, 0, 12, 0);
+    cmdLayout->setSpacing(12);
+    auto *addDevice = commandButton("Add a device");
+    auto *addPrinter = commandButton("Add a printer");
+    connect(addDevice, &QToolButton::clicked,
             this, &DevicesAndPrintersPage::launchAddDevice);
-    connect(addPrinter, &Aero::LinkLabel::clicked,
+    connect(addPrinter, &QToolButton::clicked,
             this, &DevicesAndPrintersPage::launchAddPrinter);
     cmdLayout->addWidget(addDevice);
     cmdLayout->addWidget(addPrinter);
@@ -98,68 +240,36 @@ DevicesAndPrintersPage::DevicesAndPrintersPage(QWidget *parent)
     Win7::addCommandBarIcons(cmdLayout);
     root->addWidget(cmdBar);
 
-    // Grouped icon view
+    // Grouped icon view, both groups in one scrolling page
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setObjectName("dpScroll");
+    scroll->setStyleSheet(
+        Aero::panelSheet(QStringLiteral("dpScroll"),
+                         Aero::Palette::Surface));
+
     auto *content = new QWidget;
+    content->setObjectName("dpContent");
+    content->setStyleSheet(
+        Aero::panelSheet(QStringLiteral("dpContent"),
+                         Aero::Palette::Surface));
     auto *contentV = new QVBoxLayout(content);
-    contentV->setContentsMargins(14, 10, 14, 6);
-    contentV->setSpacing(2);
-
-    auto makeHeader = [](const QString &text) {
-        auto *label = new QLabel(text);
-        Aero::setPointSize(label, 9);
-        label->setStyleSheet(
-            "color: #1F5C99; background: transparent;"
-            " border-bottom: 1px solid #E2E6EC; padding: 2px 0;");
-        return label;
-    };
-
-    auto makeList = [this]() {
-        auto *list = new QListWidget;
-        list->setViewMode(QListView::IconMode);
-        list->setFlow(QListView::LeftToRight);
-        list->setWrapping(true);
-        list->setResizeMode(QListView::Adjust);
-        list->setMovement(QListView::Static);
-        list->setUniformItemSizes(true);
-        list->setIconSize(QSize(kTileIcon, kTileIcon));
-        list->setGridSize(kTileSize);
-        list->setSpacing(6);
-        list->setWordWrap(true);
-        list->setFocusPolicy(Qt::NoFocus);
-        list->setFrameShape(QFrame::NoFrame);
-        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        list->setSelectionMode(QAbstractItemView::SingleSelection);
-        list->setStyleSheet(
-            QStringLiteral("QListWidget { background: %1; outline: none; }"
-            "QListWidget::item { color: %2; padding: 3px; border-radius: 3px; }"
-            "QListWidget::item:selected {"
-            " background: #CDE6F7; border: 1px solid #A6D2F0; color: %2; }"
-            "QListWidget::item:hover:!selected {"
-            " background: #EAF4FC; border: 1px solid #CFE9FB; }")
-                .arg(QLatin1String(Aero::Palette::Surface),
-                     QLatin1String(Aero::Palette::Text)));
-        return list;
-    };
-
-    m_devicesHeader = makeHeader("Devices");
-    contentV->addWidget(m_devicesHeader);
-    m_devicesList = makeList();
-    contentV->addWidget(m_devicesList, 1);
-
-    contentV->addSpacing(6);
-
-    m_printersHeader = makeHeader("Printers and Faxes");
-    contentV->addWidget(m_printersHeader);
-    m_printersList = makeList();
-    m_printersList->setFixedHeight(kTileSize.height() + 24);
-    contentV->addWidget(m_printersList);
+    contentV->setContentsMargins(6, 8, 8, 8);
+    contentV->setSpacing(4);
 
     m_statusLabel = new QLabel("Scanning for devices…");
     m_statusLabel->setStyleSheet("color: #666666; background: transparent;");
     m_statusLabel->setAlignment(Qt::AlignCenter);
-    contentV->insertWidget(1, m_statusLabel);
+    m_statusLabel->setWordWrap(true);
+    contentV->addWidget(m_statusLabel);
 
-    root->addWidget(content, 1);
+    m_deviceGroup = addGroup(contentV);
+    m_printerGroup = addGroup(contentV);
+    contentV->addStretch(1);
+
+    scroll->setWidget(content);
+    root->addWidget(scroll, 1);
 
     // Details pane: Explorer's, as Win7 puts under this folder too
     m_details = new DetailsPane;
@@ -167,30 +277,93 @@ DevicesAndPrintersPage::DevicesAndPrintersPage(QWidget *parent)
 
     // Selection in one list clears the other, so there is a single global
     // selection driving one details pane
-    connect(m_devicesList, &QListWidget::itemSelectionChanged, this,
-            [this] { onSelection(m_devicesList, m_printersList); });
-    connect(m_printersList, &QListWidget::itemSelectionChanged, this,
-            [this] { onSelection(m_printersList, m_devicesList); });
+    QListWidget *devices = m_deviceGroup.list;
+    QListWidget *printers = m_printerGroup.list;
+    connect(devices, &QListWidget::itemSelectionChanged, this,
+            [this, devices, printers] { onSelection(devices, printers); });
+    connect(printers, &QListWidget::itemSelectionChanged, this,
+            [this, devices, printers] { onSelection(printers, devices); });
 
     auto openFromItem = [this](QListWidgetItem *item) {
-        if (!item)
-            return;
         const ShellDevice *device = shellDeviceFor(item);
         if (device) {
             DevicePropertiesDialog dlg(*device, this);
             dlg.exec();
         }
     };
-    connect(m_devicesList,  &QListWidget::itemActivated,     this, openFromItem);
-    connect(m_devicesList,  &QListWidget::itemDoubleClicked, this, openFromItem);
-    connect(m_printersList, &QListWidget::itemActivated,     this, openFromItem);
-    connect(m_printersList, &QListWidget::itemDoubleClicked, this, openFromItem);
+    // Covers the double click as well as Enter
+    connect(devices, &QListWidget::itemActivated, this, openFromItem);
+    connect(printers, &QListWidget::itemActivated, this, openFromItem);
 
     updateDetails(nullptr);
+
+    // The window asks for Device Manager before coming here, so this is only
+    // reached by a page opened at startup or gone back to
+    if (!deviceManagerInstalled()) {
+        m_statusLabel->setText(kDeviceManagerNeeded + QLatin1Char(' ')
+                               + kDeviceManagerHint);
+        return;
+    }
 
     // Kick off the background scan
     Win7::runAsync(this, &DevicesAndPrintersPage::runScan,
                    [this](const ScanResult &result) { populate(result); });
+}
+
+DevicesAndPrintersPage::Group DevicesAndPrintersPage::addGroup(QVBoxLayout *layout) {
+    Group group;
+
+    // The whole heading folds the group, as in Win7
+    group.heading = new Win7::ClickableWidget;
+    auto *row = new QHBoxLayout(group.heading);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(6);
+    auto *arrow = new QLabel;
+    arrow->setPixmap(QPixmap(QLatin1String(Explorer::Art::BranchOpen)));
+    row->addWidget(arrow, 0, Qt::AlignVCenter);
+    group.title = Aero::label(QString(), 11, Aero::Palette::CrumbHover);
+    row->addWidget(group.title, 0, Qt::AlignVCenter);
+    row->addWidget(Aero::hairline(), 1, Qt::AlignVCenter);
+    layout->addWidget(group.heading);
+
+    auto *list = new TileList;
+    list->setViewMode(QListView::IconMode);
+    list->setFlow(QListView::LeftToRight);
+    list->setWrapping(true);
+    list->setResizeMode(QListView::Adjust);
+    list->setMovement(QListView::Static);
+    list->setUniformItemSizes(true);
+    list->setFrameShape(QFrame::NoFrame);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    list->setItemDelegate(new TileDelegate(list));
+    Aero::setPointSize(list, 9);
+    // White on a dark desktop too, like the page around it, and through the
+    // palette since a stylesheet would replace the native highlight
+    QPalette palette = list->palette();
+    palette.setColor(QPalette::Base, Aero::Palette::rgb(Aero::Palette::Surface));
+    list->setPalette(palette);
+    list->setGridSize(tileSize(QFontMetrics(list->font())));
+    group.list = list;
+
+    // Indented past the heading's arrow
+    auto *indent = new QHBoxLayout;
+    indent->setContentsMargins(8, 0, 0, 0);
+    indent->addWidget(list);
+    layout->addLayout(indent);
+
+    group.heading->onClick = [arrow, list] {
+        const bool open = list->isHidden();
+        list->setVisible(open);
+        if (open)
+            arrow->setPixmap(QPixmap(QLatin1String(Explorer::Art::BranchOpen)));
+        else
+            arrow->setPixmap(QPixmap(QLatin1String(Explorer::Art::BranchClosed)));
+    };
+
+    // Until the scan has found something to put in it
+    group.heading->hide();
+    group.list->hide();
+    return group;
 }
 
 void DevicesAndPrintersPage::populate(const ScanResult &result) {
@@ -229,15 +402,8 @@ void DevicesAndPrintersPage::populate(const ScanResult &result) {
                 sd.category = label;
                 sd.manufacturer = dev.manufacturer;
                 sd.model = dev.name;
-                if (dev.disabled)
-                    sd.status = "This device is disabled.";
-                else
-                    sd.status = "This device is working properly.";
+                sd.status = "This device is working properly.";
                 sd.location = dev.location;
-                sd.driver = dev.driver;
-                sd.driverVersion = dev.driverVersion;
-                sd.driverDate = dev.driverDate;
-                sd.rawLocation = dev.rawLocation;
                 m_devices.append(sd);
             }
         }
@@ -251,10 +417,7 @@ void DevicesAndPrintersPage::populate(const ScanResult &result) {
             sd.name = p.name;
         else
             sd.name = p.info;
-        if (p.isFax)
-            sd.iconName = "printer";
-        else
-            sd.iconName = "printer";
+        sd.iconName = "printer";
         if (p.isFax)
             sd.category = "Fax";
         else if (p.isClass)
@@ -275,34 +438,32 @@ void DevicesAndPrintersPage::populate(const ScanResult &result) {
         m_printers.append(sd);
     }
 
-    // Render
-    addTiles(m_devicesList, m_devices, false);
-    addTiles(m_printersList, m_printers, true);
-
-    m_devicesHeader->setText(QString("Devices (%1)").arg(m_devices.size()));
-    m_printersHeader->setText(
-        QString("Printers and Faxes (%1)").arg(m_printers.size()));
+    fillGroup(m_deviceGroup, "Devices", m_devices, false);
+    fillGroup(m_printerGroup, "Printers and Faxes", m_printers, true);
 
     m_statusLabel->hide();
     updateDetails(nullptr);
 }
 
-void DevicesAndPrintersPage::addTiles(QListWidget *list,
-                                      const QVector<ShellDevice> &items,
-                                      bool printers) {
-    list->clear();
+void DevicesAndPrintersPage::fillGroup(const Group &group, const QString &title,
+                                       const QVector<ShellDevice> &items,
+                                       bool printers) {
+    group.title->setText(QString("%1 (%2)").arg(title).arg(items.size()));
+    group.list->clear();
     for (int i = 0; i < items.size(); ++i) {
         const ShellDevice &d = items[i];
-        QString label = d.name;
-        if (d.isDefaultPrinter)
-            label += "\n(Default)";
-        auto *item = new QListWidgetItem(resolveIcon(d.iconName), label, list);
+        auto *item = new QListWidgetItem(resolveIcon(d.iconName), d.name,
+                                         group.list);
         item->setToolTip(d.name);
-        item->setSizeHint(kTileSize);
-        item->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
         item->setData(kRoleIndex, i);
         item->setData(kRolePrinter, printers);
+        item->setData(kRoleDefault, d.isDefaultPrinter);
     }
+    group.list->updateGeometry();
+
+    // Win7 shows no heading for a group with nothing in it
+    group.heading->setVisible(!items.isEmpty());
+    group.list->setVisible(!items.isEmpty());
 }
 
 void DevicesAndPrintersPage::onSelection(QListWidget *active, QListWidget *other) {
@@ -333,10 +494,11 @@ void DevicesAndPrintersPage::updateDetails(const ShellDevice *dev) {
     if (!dev) {
         const int total = m_devices.size() + m_printers.size();
         QString count;
-        if (total > 0)
+        if (total == 1)
+            count = QStringLiteral("1 item");
+        else if (total > 1)
             count = QString("%1 items").arg(total);
-        m_details->showContent(resolveIcon("computer"), count,
-                               "Select an item to view its details.");
+        m_details->showContent(folderIcon(), count);
         return;
     }
 

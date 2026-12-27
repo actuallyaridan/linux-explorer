@@ -53,13 +53,13 @@ private:
 
     static FwInfo gatherInfo();
 
-    // Builds one collapsible network-location panel (the green-striped boxes in
-    // the reference). `expanded` panels show the firewall status grid beneath
-    // the header; collapsed ones show only the header strip
-    QWidget *buildLocationPanel(const QString &title,
-                                const QString &connState,
-                                bool expanded,
-                                const FwInfo &info);
+    // The two groups Windows sorts networks into
+    enum class Location { Private, Public };
+
+    // Builds one collapsible network-location panel, with the firewall's
+    // status under its header while expanded
+    QWidget *buildLocationPanel(Location location, bool connected,
+                                bool expanded, const FwInfo &info);
 };
 
 } // namespace ControlPanel

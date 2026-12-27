@@ -1,6 +1,7 @@
 #include "ui/control/pages/InstalledUpdatesPage.h"
-#include "DetailsPane.h"
 #include "ui/control/IconHelper.h"
+#include "ui/control/ListTable.h"
+#include "ui/control/SummaryPane.h"
 #include "ui/control/Win7Ui.h"
 
 #include <QScrollArea>
@@ -122,9 +123,8 @@ QList<InstalledUpdatesPage::UpdateInfo> InstalledUpdatesPage::gatherUpdates()
 QList<SidebarLink> InstalledUpdatesPage::sidebarLinks()
 {
     return {
-        Nav::home("Control Panel Home"),
         Nav::to("Uninstall a program", PageId::ProgramsFeatures),
-        Nav::plain("Turn Linux features on or off"),
+        Nav::shielded(Nav::plain("Turn Linux features on or off")),
     };
 }
 
@@ -138,51 +138,61 @@ InstalledUpdatesPage::InstalledUpdatesPage(QScrollArea *sidebar, QWidget *parent
     : QWidget(parent)
 {
     auto *contentV = Win7::pageScaffold(this, sidebar, /*bottomMargin=*/0);
-    // The list frame (command bar + tree + status strip) is full-bleed, so the
-    // column itself carries no horizontal padding; only the header text below is
-    // indented, via its own inset sub-layout
-    contentV->setContentsMargins(0, 18, 0, 0);
+    // The list frame (command bar + list + details pane) reaches the edges, and
+    // only the text above it is set in
+    contentV->setContentsMargins(0, 0, 0, 0);
 
-    // Title + instruction (the only indented block)
-    auto *headerV = new QVBoxLayout;
-    headerV->setContentsMargins(28, 0, 28, 0);
-    headerV->setSpacing(0);
-    headerV->addWidget(Win7::pageTitle("Uninstall an update"));
-    headerV->addSpacing(8);
-    headerV->addWidget(Aero::label("To uninstall an update, select it from the list "
-                                   "and then click Uninstall or Change."));
-    contentV->addLayout(headerV);
-    contentV->addSpacing(12);
-    contentV->addWidget(Win7::hSeparator());
+    Win7::addListTitle(contentV, "Uninstall an update",
+        "To uninstall an update, select it from the list and then click "
+        "Uninstall or Change.");
 
     // "Organize" command bar
     QHBoxLayout *toolH = nullptr;
-    auto *toolBar = Win7::commandBar(&toolH);
-    toolH->addWidget(new Aero::MenuButton("Organize"));
+    QFrame *toolBar = Win7::commandBar(&toolH);
+    new Win7::CommandBarRule(toolBar);
+    auto *organize = new Aero::MenuButton("Organize");
+    organize->setPopupMode(QToolButton::InstantPopup);
+    auto *organizeMenu = new QMenu(organize);
+    organizeMenu->addAction("Folder and search options", this,
+                            &InstalledUpdatesPage::folderOptionsRequested);
+    organizeMenu->addSeparator();
+    organizeMenu->addAction("Close", this, [this]() { window()->close(); });
+    organize->setMenu(organizeMenu);
+    toolH->addWidget(organize);
     toolH->addStretch(1);
-    Win7::addCommandBarIcons(toolH);
+    // In groups, which only the details show
+    auto *viewMenu = new QMenu(toolBar);
+    QAction *detailsView = viewMenu->addAction("Details");
+    detailsView->setCheckable(true);
+    detailsView->setChecked(true);
+    connect(detailsView, &QAction::triggered, detailsView,
+            [detailsView]() { detailsView->setChecked(true); });
+    Win7::addViewButton(toolH, viewMenu,
+                        Aero::themeIcon({"view-list-tree", "view-list-details"}));
+    Win7::addHelpButton(toolH, this);
     contentV->addWidget(toolBar);
 
     // Updates tree
-    m_tree = new QTreeWidget;
+    m_tree = new ListTable::Tree<QTreeWidget>;
     m_tree->setColumnCount(4);
     m_tree->setHeaderLabels({ "Name", "Program", "Version", "Publisher" });
-    m_tree->setItemsExpandable(false);
-    Win7::configureListTree(m_tree);
-    m_tree->header()->setSectionResizeMode(0, QHeaderView::Interactive);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::Interactive);
-    m_tree->header()->setSectionResizeMode(2, QHeaderView::Interactive);
+    ListTable::setUp(m_tree);
+    // In the order of their groups, which can be folded
+    m_tree->setSortingEnabled(false);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_tree->setItemsExpandable(true);
     m_tree->setColumnWidth(0, 320);
-    m_tree->setColumnWidth(1, 150);
-    m_tree->setColumnWidth(2, 90);
+    m_tree->setColumnWidth(1, 192);
+    m_tree->setColumnWidth(2, 128);
+    m_tree->setColumnWidth(3, 150);
 
     // Placeholder shown until the worker thread finishes gathering (see below)
     Win7::addTreePlaceholder(m_tree, "Searching for installed updates...");
     contentV->addWidget(m_tree, 1);
 
     // Explorer's details pane, with the item count once it is known
-    m_details = new DetailsPane;
-    m_details->showContent(updatesIcon(), "0 items");
+    m_details = new SummaryPane;
+    m_details->showCount(updatesIcon(), QString());
     contentV->addWidget(m_details);
 
     // Navigate first, gather second: the package query shells out to pacman and
@@ -197,6 +207,7 @@ InstalledUpdatesPage::InstalledUpdatesPage(QScrollArea *sidebar, QWidget *parent
 
 void InstalledUpdatesPage::populate(const QList<UpdateInfo> &updatesIn)
 {
+    m_loading = false;
     m_tree->setCursor(Qt::ArrowCursor);
     // Drop the "Searching..." placeholder
     m_tree->clear();
@@ -236,7 +247,6 @@ void InstalledUpdatesPage::populate(const QList<UpdateInfo> &updatesIn)
     const QIcon updateIcon = Aero::themeIcon({"system-software-update",
                                         "package-x-generic", "applications-other"});
 
-    int totalItems = 0;
     for (const QString &repo : repoOrder) {
         QList<UpdateInfo> &items = byRepo[repo];
         std::sort(items.begin(), items.end(),
@@ -246,7 +256,9 @@ void InstalledUpdatesPage::populate(const QList<UpdateInfo> &updatesIn)
 
         auto *group = new QTreeWidgetItem(m_tree);
         group->setFirstColumnSpanned(true);
-        group->setText(0, QString("%1 (%2)").arg(repo).arg(items.size()));
+        // The count is added by setFilter()
+        group->setText(0, repo);
+        group->setData(0, Qt::UserRole, repo);
         group->setForeground(0, Aero::Palette::rgb(Aero::Palette::LinkText));
         // Header: not selectable
         group->setFlags(Qt::ItemIsEnabled);
@@ -260,15 +272,40 @@ void InstalledUpdatesPage::populate(const QList<UpdateInfo> &updatesIn)
             child->setText(2, u.version);
             child->setText(3, u.publisher);
             Win7::setItemPointSize(child);
-            ++totalItems;
         }
     }
     m_tree->expandAll();
+    setFilter(m_filter);
+}
 
-    QString count = QString("%1 items").arg(totalItems);
-    if (totalItems == 1)
+void InstalledUpdatesPage::setFilter(const QString &text)
+{
+    m_filter = text;
+    if (m_loading)
+        return;
+
+    int shown = 0;
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *group = m_tree->topLevelItem(i);
+        int inGroup = 0;
+        for (int j = 0; j < group->childCount(); ++j) {
+            QTreeWidgetItem *update = group->child(j);
+            const bool match =
+                update->text(0).contains(text.trimmed(), Qt::CaseInsensitive);
+            update->setHidden(!match);
+            if (match)
+                ++inGroup;
+        }
+        group->setHidden(inGroup == 0);
+        group->setText(0, QString("%1 (%2)")
+                              .arg(group->data(0, Qt::UserRole).toString()).arg(inGroup));
+        shown += inGroup;
+    }
+
+    QString count = QString("%1 items").arg(shown);
+    if (shown == 1)
         count = QStringLiteral("1 item");
-    m_details->showContent(updatesIcon(), count);
+    m_details->showCount(updatesIcon(), count);
 }
 
 } // namespace ControlPanel

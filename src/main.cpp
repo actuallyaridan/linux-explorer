@@ -12,10 +12,14 @@
 #include "Assets.h"
 #include "aero/buttons.h"
 #include "aero/icons.h"
+#include "aero/sounds.h"
 #include "Locations.h"
 #include "MenuEntries.h"
 #include "data/control/OldSettings.h"
 #include "Settings.h"
+#include "ui/control/UpdateTray.h"
+#include "model/control/SoundScheme.h"
+#include "model/control/UpdateNotifier.h"
 #include <AeroQt/stylesheet.h>
 
 // Native scroll bars rather than the theme's skinned ones
@@ -134,11 +138,13 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setOrganizationName("explorer");
     app.setApplicationName("explorer");
-    app.setApplicationVersion(QStringLiteral("2.0"));
+    // Explorer's own sounds follow the Sound window's scheme
+    Aero::setSoundResolver(ControlPanel::explorerSoundFile);
+    app.setApplicationVersion(QStringLiteral("3.0"));
 
     // A decoration theme's exception list matches on the window class, which on
     // Wayland is the app id and is read from this as each window is created.
-    // The browser windows claim the plain name for themselves, so everything
+    // The browser windows claim linux-explorer for themselves, so everything
     // else lands here, dialogs raised by KIO and the desktop included, and an
     // exception written to strip a browser window's caption leaves them alone
     app.setDesktopFileName(QStringLiteral("explorer-dialog"));
@@ -161,11 +167,32 @@ int main(int argc, char *argv[]) {
         QStringLiteral("control-panel"),
         QStringLiteral("Open the Control Panel instead of a folder."));
     parser.addOption(controlPanelOption);
+    // Started by a systemd user unit while updates install or a restart is pending
+    QCommandLineOption updateTrayOption(
+        QStringLiteral("update-tray"),
+        QStringLiteral("Show Linux Update in the tray while updates install or a restart is pending."));
+    parser.addOption(updateTrayOption);
+    // Started once a day by a systemd user timer
+    QCommandLineOption checkUpdatesOption(
+        QStringLiteral("check-updates"),
+        QStringLiteral("Check for updates, and show a notification when there are some."));
+    parser.addOption(checkUpdatesOption);
     parser.addPositionalArgument(
         QStringLiteral("url"),
         QStringLiteral("Folders to open, or files to reveal with --select."),
         QStringLiteral("[url...]"));
     parser.process(app);
+
+    // Its own small process: no window, no bus name, just the tray icon
+    // and the restart popup
+    if (parser.isSet(updateTrayOption)) {
+        Aero::registerStylesheet(&app);
+        return ControlPanel::runUpdateTray();
+    }
+    if (parser.isSet(checkUpdatesOption)) {
+        app.setQuitOnLastWindowClosed(false);
+        return ControlPanel::runUpdateCheck();
+    }
 
     const bool reveal = parser.isSet(selectOption);
     QList<QUrl> urls = urlsFrom(parser.positionalArguments());

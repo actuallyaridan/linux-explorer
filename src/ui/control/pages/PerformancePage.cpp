@@ -1,13 +1,14 @@
 #include "ui/control/pages/PerformancePage.h"
 #include "ui/control/IconHelper.h"
+#include "ui/control/ScoreBadge.h"
+#include "ui/control/dialogs/AssessmentDialog.h"
 #include "ui/control/Win7Ui.h"
+#include "ui/control/TaskLinks.h"
 #include "data/control/Branding.h"
 
 #include <QScrollArea>
 #include <QLabel>
 #include <QPushButton>
-#include <QDialog>
-#include <QProgressBar>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -15,8 +16,13 @@
 #include <QFont>
 #include <QLocale>
 #include <QEvent>
+
+#include <initializer_list>
+
 #include "aero/palette.h"
 #include "aero/artwork.h"
+#include "aero/icons.h"
+#include "aero/text.h"
 
 namespace ControlPanel {
 
@@ -32,6 +38,43 @@ const Component kComponents[5] = {
     { "Primary hard disk:", "Disk data transfer rate" },
 };
 
+// The table's colours and measurements, taken from Win7's page
+const char *const TableRule = "#CCCCCC";
+const char *const ScorePanel = "#E4E7F2";
+const int NameColumnWidth = 150;
+const int RatedTextWidth = 200;
+const int ScorePanelWidth = 140;
+const int RowHeight = 25;
+// The help links and the box below them start their text at the same place
+const int LinkTextIndent = 62;
+
+QLabel *iconLabel(std::initializer_list<const char *> names, int size)
+{
+    auto *label = new QLabel;
+    label->setFixedSize(size, size);
+    label->setPixmap(Aero::themeIcon(names).pixmap(size, size));
+    label->setStyleSheet("background: transparent;");
+    return label;
+}
+
+QFrame *tableRule(int height)
+{
+    auto *rule = new QFrame;
+    rule->setFixedHeight(height);
+    rule->setStyleSheet(QStringLiteral("QFrame { background: %1; border: none; }")
+        .arg(QLatin1String(TableRule)));
+    return rule;
+}
+
+// The lowest score, which decides the base score, gets the panel's colour
+void styleSubscore(QLabel *label, const char *color, bool lowest)
+{
+    const QString background = lowest ? QString::fromLatin1(ScorePanel)
+                                      : QStringLiteral("transparent");
+    label->setStyleSheet(QStringLiteral("color: %1; background: %2;")
+                             .arg(QLatin1String(color), background));
+}
+
 // A score with one decimal, always with a full stop whatever the locale
 QString fmt1(double score)
 {
@@ -43,7 +86,7 @@ QString fmt1(double score)
 QList<SidebarLink> PerformancePage::sidebarLinks()
 {
     return {
-        Nav::plain("Adjust visual effects"),
+        Nav::shielded(Nav::plain("Adjust visual effects")),
         Nav::plain("Adjust indexing options"),
         Nav::plain("Adjust power settings"),
         Nav::plain("Open disk cleanup"),
@@ -69,9 +112,10 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
             .arg(QLatin1String(Aero::Palette::LinkText),
                  QLatin1String(Aero::Palette::LinkHover));
 
+    new Win7::CornerHelpIcon(contentV);
+
     // Title + subtitle
-    contentV->addWidget(Win7::pageTitle("Rate and improve your computer's performance",
-                                 13, "#1A5DAB"));
+    contentV->addWidget(Win7::pageTitle("Rate and improve your computer's performance"));
     contentV->addSpacing(12);
 
     contentV->addWidget(Aero::label(Branding::brand(
@@ -95,8 +139,7 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     bn->addWidget(bannerText, 0, Qt::AlignVCenter);
     bn->addStretch(1);
     m_rateBtn = new QPushButton("Rate this computer");
-    m_rateBtn->setIcon(Aero::themeIcon({ "security-high", "dialog-password",
-                                   "preferences-system" }));
+    m_rateBtn->setIcon(Win7::uacShieldIcon());
     m_rateBtn->setCursor(Qt::PointingHandCursor);
     connect(m_rateBtn, &QPushButton::clicked, this, &PerformancePage::onRateClicked);
     bn->addWidget(m_rateBtn, 0, Qt::AlignVCenter);
@@ -105,118 +148,100 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
 
     // Score table: one grid carries everything so rows line up. Columns:
     //   0 Component | 1 What is rated | 2 Subscore | 3 Base-score panel
-    // A shaded frame sits *behind* the last two columns (added before the data
-    // cells so it paints underneath the transparent labels on top)
+    // The backgrounds are added before the cells, so they paint underneath
+    // the transparent labels on top
     auto *table = new QGridLayout;
     table->setContentsMargins(0, 0, 0, 0);
-    table->setHorizontalSpacing(20);
-    table->setVerticalSpacing(0);
+    table->setSpacing(0);
+    table->setColumnMinimumWidth(0, NameColumnWidth);
     table->setColumnStretch(1, 1);
 
-    auto headerCell = [](const QString &text, int align) {
-        auto *label = new QLabel(text);
-        Aero::setPointSize(label, 9);
-        Win7::setBold(label, true);
-        label->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
-        label->setAlignment(static_cast<Qt::Alignment>(align) | Qt::AlignVCenter);
+    table->addWidget(tableRule(2), 0, 0, 1, 4);
+
+    auto headerCell = [](const QString &text, Qt::Alignment align) {
+        QLabel *label = Aero::label(text);
+        label->setAlignment(align | Qt::AlignVCenter);
         return label;
     };
-    table->addWidget(headerCell("Component",     Qt::AlignLeft),  0, 0);
-    table->addWidget(headerCell("What is rated", Qt::AlignLeft),  0, 1);
+    // Only the first column's title is bold, as its names are
+    QLabel *componentHeader = headerCell("Component", Qt::AlignLeft);
+    Win7::setBold(componentHeader, true);
+    table->addWidget(componentHeader, 1, 0);
+    table->addWidget(headerCell("What is rated", Qt::AlignLeft), 1, 1);
     m_subHeader  = headerCell("Subscore",   Qt::AlignRight);
     m_baseHeader = headerCell("Base score", Qt::AlignHCenter);
-    table->addWidget(m_subHeader,  0, 2);
-    table->addWidget(m_baseHeader, 0, 3);
+    table->addWidget(m_subHeader,  1, 2);
+    table->addWidget(m_baseHeader, 1, 3);
+    table->setRowMinimumHeight(1, 29);
 
-    auto *hr = new QFrame;
-    hr->setFrameShape(QFrame::HLine);
-    hr->setFixedHeight(1);
-    hr->setStyleSheet("QFrame { background: #C9C9C9; border: none; }");
-    table->addWidget(hr, 1, 0, 1, 4);
+    table->addWidget(tableRule(1), 2, 0, 1, 4);
 
-    // Shaded backdrop behind the Subscore + Base-score columns (rows 2–6)
-    m_shade = new QFrame;
-    m_shade->setObjectName("weiShade");
-    m_shade->setStyleSheet(
-        "#weiShade { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-        " stop:0 #EDF3FB, stop:1 #DCE6F5); border: 1px solid #C7D6EC; }");
-    table->addWidget(m_shade, 2, 2, 5, 2);
+    // Behind the rows, grey on the left fading to white
+    const int firstRow = 3;
+    auto *rowsBackground = new QFrame;
+    rowsBackground->setObjectName("weiRows");
+    rowsBackground->setStyleSheet(
+        "#weiRows { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
+        " stop:0 #E3E7EC, stop:1 #FFFFFF); border: none; }");
+    table->addWidget(rowsBackground, firstRow, 0, 5, 3);
 
     for (int i = 0; i < 5; ++i) {
-        const int row = 2 + i;
-        auto *name = new QLabel(kComponents[i].name);
-        Aero::setPointSize(name, 9);
+        const int row = firstRow + i;
+        QLabel *name = Aero::label(kComponents[i].name);
         Win7::setBold(name, true);
-        name->setStyleSheet("color: #1A1A1A; background: transparent;");
+        name->setContentsMargins(2, 0, 0, 0);
         table->addWidget(name, row, 0, Qt::AlignVCenter);
 
-        auto *rated = new QLabel(Branding::brand(kComponents[i].rated));
-        Aero::setPointSize(rated, 9);
-        rated->setWordWrap(true);
-        rated->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
-        table->addWidget(rated, row, 1, Qt::AlignVCenter);
+        // Narrow, so the long ones take two lines as they do in Win7. Its own
+        // height for that width, as a grid cell would guess it wrong
+        QLabel *rated = Win7::wrappedLabel(Branding::brand(kComponents[i].rated));
+        rated->setContentsMargins(2, 0, 0, 0);
+        rated->setFixedWidth(RatedTextWidth);
+        rated->setFixedHeight(rated->heightForWidth(RatedTextWidth));
+        table->addWidget(rated, row, 1, Qt::AlignLeft | Qt::AlignVCenter);
 
         auto *sub = new QLabel("(unrated)");
         Aero::setPointSize(sub, 9);
-        sub->setStyleSheet("color: #555555; background: transparent;");
+        styleSubscore(sub, "#555555", false);
         sub->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sub->setContentsMargins(0, 0, 8, 0);
+        sub->setContentsMargins(5, 4, 8, 4);
         table->addWidget(sub, row, 2, Qt::AlignRight | Qt::AlignVCenter);
         m_subscore[i] = sub;
 
-        auto *sep = new QFrame;
-        sep->setFrameShape(QFrame::HLine);
-        sep->setFixedHeight(1);
-        sep->setStyleSheet("QFrame { background: #D6E0EF; border: none; }");
-        table->addWidget(sep, row, 0, 1, 2, Qt::AlignBottom);
+        const int textHeight = rated->height();
+        table->setRowMinimumHeight(row, qMax(RowHeight, textHeight + 8));
     }
-    for (int row = 2; row < 7; ++row)
-        table->setRowMinimumHeight(row, 30);
+    table->addWidget(tableRule(1), firstRow + 5, 0, 1, 4);
 
     // Base-score panel (the glossy badge + caption) spanning the data rows
     m_basePanel = new QFrame;
-    m_basePanel->setStyleSheet("background: transparent; border: none;");
+    m_basePanel->setObjectName("weiBasePanel");
+    m_basePanel->setFixedWidth(ScorePanelWidth);
+    m_basePanel->setStyleSheet(QStringLiteral("#weiBasePanel { background: %1; border: none; }")
+        .arg(QLatin1String(ScorePanel)));
     auto *bp = new QVBoxLayout(m_basePanel);
     bp->setContentsMargins(10, 6, 10, 6);
     bp->setSpacing(4);
     bp->addStretch(1);
 
-    m_badge = new QFrame;
-    m_badge->setObjectName("weiBadge");
-    m_badge->setFixedSize(78, 72);
-    m_badge->setStyleSheet(
-        "#weiBadge { border: 1px solid #2C5C98; border-radius: 6px;"
-        " background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-        " stop:0 #7FB0E4, stop:0.49 #3F7CC2, stop:0.50 #2E68B0, stop:1 #5B93D0); }");
-    auto *badgeLay = new QVBoxLayout(m_badge);
-    badgeLay->setContentsMargins(0, 0, 0, 0);
-    m_baseBig = new QLabel("-");
-    Aero::setPointSize(m_baseBig, 30);
-    Win7::setBold(m_baseBig, true);
-    m_baseBig->setStyleSheet(
-        QStringLiteral("color: %1; background: transparent; border: none;")
-            .arg(QLatin1String(Aero::Palette::Surface)));
-    m_baseBig->setAlignment(Qt::AlignCenter);
-    badgeLay->addWidget(m_baseBig);
+    m_badge = new ScoreBadge;
     bp->addWidget(m_badge, 0, Qt::AlignHCenter);
 
     m_baseCaption = new QLabel("Determined by\nlowest subscore");
-    Aero::setPointSize(m_baseCaption, 8);
-    m_baseCaption->setStyleSheet(
-        "color: #1A1A1A; background: transparent; border: none;");
+    Aero::setPointSize(m_baseCaption, 9);
+    m_baseCaption->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+        .arg(QLatin1String(Aero::Palette::Text)));
     m_baseCaption->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     bp->addWidget(m_baseCaption, 0, Qt::AlignHCenter);
     bp->addStretch(1);
 
-    table->addWidget(m_basePanel, 2, 3, 5, 1);
+    table->addWidget(m_basePanel, firstRow, 3, 5, 1);
 
     auto *tableWrap = new QWidget;
     tableWrap->setStyleSheet("background: transparent;");
     tableWrap->setLayout(table);
     contentV->addWidget(tableWrap);
-    contentV->addSpacing(16);
+    contentV->addSpacing(7);
 
     // Help items (left) + "View and print..." (right)
     auto helpItem = [&](const QString &text) {
@@ -224,17 +249,15 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
         rowW->setStyleSheet("background: transparent;");
         auto *row = new QHBoxLayout(rowW);
         row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(8);
-        auto *ic = new QLabel;
-        ic->setFixedSize(20, 20);
-        ic->setPixmap(Aero::themeIcon({ "help-about", "help-contents", "help-browser",
-                                  "dialog-question" }).pixmap(20, 20));
-        ic->setStyleSheet("background: transparent;");
-        row->addWidget(ic, 0, Qt::AlignVCenter);
-        auto *label = new QLabel(text);
-        Aero::setPointSize(label, 9);
-        label->setStyleSheet(linkStyle);
-        label->setCursor(Qt::PointingHandCursor);
+        row->setSpacing(0);
+        // The icon in the middle of the space in front of the text
+        row->addSpacing(15);
+        row->addWidget(iconLabel({ "help-browser", "system-help", "dialog-question" }, 32),
+                       0, Qt::AlignVCenter);
+        row->addSpacing(LinkTextIndent - 15 - 32);
+        // The line break is only for the look
+        QLabel *label = taskLink(text, QString(text).replace('\n', ' '));
+        label->setWordWrap(false);
         row->addWidget(label, 0, Qt::AlignVCenter);
         row->addStretch(1);
         return rowW;
@@ -246,9 +269,9 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
 
     auto *helpCol = new QVBoxLayout;
     helpCol->setContentsMargins(0, 0, 0, 0);
-    helpCol->setSpacing(8);
+    helpCol->setSpacing(7);
     helpCol->addWidget(helpItem("What do these numbers mean?"));
-    helpCol->addWidget(helpItem("Tips for improving your computer's performance."));
+    helpCol->addWidget(helpItem("Tips for improving your computer's\nperformance."));
     helpRow->addLayout(helpCol, 1);
 
     // "View and print detailed…" with a printer icon (toggles raw metrics)
@@ -256,13 +279,9 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     vpWrap->setStyleSheet("background: transparent;");
     auto *vph = new QHBoxLayout(vpWrap);
     vph->setContentsMargins(0, 0, 0, 0);
-    vph->setSpacing(8);
-    auto *printerIc = new QLabel;
-    printerIc->setFixedSize(28, 28);
-    printerIc->setPixmap(Aero::themeIcon({ "printer", "document-print",
-                                     "print-preview" }).pixmap(28, 28));
-    printerIc->setStyleSheet("background: transparent;");
-    vph->addWidget(printerIc, 0, Qt::AlignTop);
+    vph->setSpacing(14);
+    m_detailIcon = iconLabel({ "printer", "document-print", "print-preview" }, 32);
+    vph->addWidget(m_detailIcon, 0, Qt::AlignTop);
     m_detailToggle = new QLabel(
         "View and print detailed performance and\nsystem information");
     Aero::setPointSize(m_detailToggle, 9);
@@ -273,7 +292,6 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     helpRow->addWidget(vpWrap, 0, Qt::AlignTop);
 
     contentV->addLayout(helpRow);
-    contentV->addSpacing(8);
 
     // Collapsible raw-metrics detail (our addition, under the help row)
     m_detailWrap = new QWidget;
@@ -299,20 +317,16 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     learnBox->setStyleSheet(
         QStringLiteral("#learnBox { background: %1; border: 1px solid %2; }")
             .arg(QLatin1String(Aero::Palette::Surface),
-                 QLatin1String(Aero::Palette::PaneRule)));
+                 QLatin1String(TableRule)));
     auto *lh = new QHBoxLayout(learnBox);
-    lh->setContentsMargins(12, 12, 12, 12);
-    lh->setSpacing(12);
-    auto *learnIc = new QLabel;
-    learnIc->setFixedSize(32, 32);
-    learnIc->setPixmap(Aero::themeIcon({ "applications-internet", "internet-web-browser",
-                                   "emblem-web", "text-html" }).pixmap(32, 32));
-    learnIc->setStyleSheet("background: transparent;");
-    lh->addWidget(learnIc, 0, Qt::AlignVCenter);
-    auto *learnLink = new QLabel("Learn more about scores and software\nonline");
-    Aero::setPointSize(learnLink, 9);
-    learnLink->setStyleSheet(linkStyle);
-    learnLink->setCursor(Qt::PointingHandCursor);
+    // One less than the links above, for the box's own border
+    lh->setContentsMargins(9, 15, 12, 15);
+    lh->setSpacing(LinkTextIndent - 1 - 9 - 32);
+    lh->addWidget(iconLabel({ "system-software-install", "applications-other",
+                              "package-x-generic" }, 32), 0, Qt::AlignVCenter);
+    QLabel *learnLink = taskLink("Learn more about scores and software\nonline",
+                                 "Learn more about scores and software online");
+    learnLink->setWordWrap(false);
     lh->addWidget(learnLink, 0, Qt::AlignVCenter);
     lh->addStretch(1);
     contentV->addWidget(learnBox);
@@ -321,7 +335,7 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     // Bottom row: "scores are current" (left) + Re-run link (right)
     auto *bottomRow = new QHBoxLayout;
     bottomRow->setContentsMargins(0, 0, 0, 0);
-    bottomRow->setSpacing(8);
+    bottomRow->setSpacing(2);
     m_scoresCurrent = new QLabel;
     Aero::setPointSize(m_scoresCurrent, 9);
     m_scoresCurrent->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
@@ -329,12 +343,11 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
     bottomRow->addWidget(m_scoresCurrent, 0, Qt::AlignVCenter);
     bottomRow->addStretch(1);
 
-    auto *rerunIc = new QLabel;
-    rerunIc->setFixedSize(16, 16);
-    rerunIc->setPixmap(Aero::themeIcon({ "security-high", "view-refresh",
-                                   "system-run" }).pixmap(16, 16));
-    rerunIc->setStyleSheet("background: transparent;");
-    bottomRow->addWidget(rerunIc, 0, Qt::AlignVCenter);
+    m_rerunIcon = new QLabel;
+    m_rerunIcon->setFixedSize(16, 16);
+    m_rerunIcon->setPixmap(Win7::uacShieldIcon().pixmap(16, 16));
+    m_rerunIcon->setStyleSheet("background: transparent;");
+    bottomRow->addWidget(m_rerunIcon, 0, Qt::AlignVCenter);
     m_rerunLink = new QLabel("Re-run the assessment");
     Aero::setPointSize(m_rerunLink, 9);
     m_rerunLink->setStyleSheet(linkStyle);
@@ -350,22 +363,17 @@ PerformancePage::PerformancePage(QScrollArea *sidebar, QWidget *parent)
         [this](int pct, const QString &phase) {
             if (!m_dlg)
                 return;
-            if (m_dlgBar)
-                m_dlgBar->setValue(pct);
-            if (m_dlgTitle)
-                m_dlgTitle->setText(phase);
+            m_dlg->setPercent(pct);
+            m_dlg->setStep(phase);
         });
     connect(m_bench, &WeiBenchmark::finished, this,
         [this](const WeiResult &r) {
             if (m_dlg) {
-                m_dlg->close();
+                // Not close(), which would count as cancelling
+                m_dlg->accept();
                 m_dlg->deleteLater();
                 m_dlg = nullptr;
-                m_dlgBar = nullptr;
-                m_dlgTitle = nullptr;
             }
-            if (m_canceled)
-                return;
             m_result = r;
             populate(r);
             applyState(/*rated=*/true);
@@ -403,20 +411,19 @@ void PerformancePage::applyState(bool rated)
     m_banner->setVisible(!rated);
     m_subHeader->setVisible(rated);
     m_baseHeader->setVisible(rated);
-    m_shade->setVisible(rated);
     m_basePanel->setVisible(rated);
+    m_detailIcon->setVisible(rated);
     m_detailToggle->setVisible(rated);
     m_scoresCurrent->setVisible(rated);
+    m_rerunIcon->setVisible(rated);
     m_rerunLink->setVisible(rated);
     if (!rated) {
         m_detailWrap->hide();
         for (auto *s : m_subscore) {
             s->setText("(unrated)");
-            Aero::setPointSize(s, 9);
-            Win7::setBold(s, false);
-            s->setStyleSheet("color: #555555; background: transparent;");
+            styleSubscore(s, "#555555", false);
         }
-        m_baseBig->setText("-");
+        m_badge->setText("-");
     }
 }
 
@@ -426,16 +433,11 @@ void PerformancePage::populate(const WeiResult &r)
         QLabel *label = m_subscore[i];
         if (score <= 0.0) {
             label->setText("(unrated)");
-            Aero::setPointSize(label, 9);
-            Win7::setBold(label, false);
-            label->setStyleSheet("color: #555555; background: transparent;");
+            styleSubscore(label, "#555555", false);
             return;
         }
         label->setText(fmt1(score));
-        Aero::setPointSize(label, 11);
-        Win7::setBold(label, true);
-        label->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-                                 .arg(QLatin1String(Aero::Palette::Text)));
+        styleSubscore(label, Aero::Palette::Text, score <= r.baseScore);
     };
     setSub(0, r.cpuScore);
     setSub(1, r.memoryScore);
@@ -445,9 +447,9 @@ void PerformancePage::populate(const WeiResult &r)
 
     // A dash for anything not measured yet
     if (r.baseScore > 0.0)
-        m_baseBig->setText(fmt1(r.baseScore));
+        m_badge->setText(fmt1(r.baseScore));
     else
-        m_baseBig->setText("-");
+        m_badge->setText("-");
 
     QString when = QStringLiteral("-");
     if (r.assessedAt.isValid())
@@ -479,84 +481,14 @@ void PerformancePage::onRateClicked()
 {
     if (m_bench->isRunning())
         return;
-    m_canceled = false;
 
-    // Custom modal dialog mirroring WinSAT's "Assessing…" window: a bold,
-    // left-aligned phase title on its own shaded header band, the running-time
-    // note below, a plain (textless) green bar, then a right-aligned Cancel
-    m_dlg = new QDialog(this);
-    m_dlg->setWindowTitle(Branding::brand("Linux Experience Index"));
-    m_dlg->setModal(true);
-    m_dlg->setFixedWidth(400);
-
-    auto *outer = new QVBoxLayout(m_dlg);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
-
-    // Header band with the bold phase title
-    auto *header = new QFrame;
-    header->setObjectName("dlgHeader");
-    header->setStyleSheet(
-        "#dlgHeader { background: #EDEDED; border-bottom: 1px solid #CFCFCF; }");
-    auto *hl = new QVBoxLayout(header);
-    hl->setContentsMargins(16, 11, 16, 11);
-    hl->setSpacing(0);
-    m_dlgTitle = new QLabel("Assessing system performance");
-    Aero::setPointSize(m_dlgTitle, 10);
-    Win7::setBold(m_dlgTitle, true);
-    m_dlgTitle->setStyleSheet("color: #1A1A1A; background: transparent;");
-    m_dlgTitle->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    hl->addWidget(m_dlgTitle);
-    outer->addWidget(header);
-
-    // Body: note text, progress bar, Cancel
-    auto *body = new QWidget;
-    auto *bl = new QVBoxLayout(body);
-    bl->setContentsMargins(16, 12, 16, 12);
-    bl->setSpacing(10);
-
-    auto *note = new QLabel(
-        "This might take a few minutes. Your screen might flash during the "
-        "rating.");
-    Aero::setPointSize(note, 9);
-    note->setWordWrap(true);
-    note->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    note->setStyleSheet("color: #1A1A1A; background: transparent;");
-    bl->addWidget(note);
-
-    // Plain Qt progress bar, no custom styling
-    m_dlgBar = new QProgressBar;
-    m_dlgBar->setRange(0, 100);
-    m_dlgBar->setValue(0);
-    bl->addWidget(m_dlgBar);
-
-    outer->addWidget(body);
-
-    // Footer panel (slightly darker Win7 command area) holding Cancel
-    auto *footer = new QFrame;
-    footer->setObjectName("dlgFooter");
-    footer->setStyleSheet(
-        Aero::panelSheet(QStringLiteral("dlgFooter"),
-                         Aero::Palette::FooterSurface,
-                         Qt::TopEdge,
-                         Aero::Palette::FooterRule));
-    auto *footH = new QHBoxLayout(footer);
-    footH->setContentsMargins(12, 8, 12, 8);
-    footH->setSpacing(8);
-    footH->addStretch(1);
-    auto *cancel = new QPushButton("Cancel");
-    cancel->setMinimumWidth(75);
-    cancel->setCursor(Qt::PointingHandCursor);
-    footH->addWidget(cancel);
-    outer->addWidget(footer);
-
-    auto onCancel = [this]() {
-        m_canceled = true;
-        if (m_dlg)
-            m_dlg->close();
-    };
-    connect(cancel, &QPushButton::clicked, this, onCancel);
-    connect(m_dlg, &QDialog::rejected, this, onCancel);
+    m_dlg = new AssessmentDialog(this);
+    // Cancel, Escape and the close button
+    connect(m_dlg, &QDialog::rejected, this, [this]() {
+        m_bench->cancel();
+        m_dlg->deleteLater();
+        m_dlg = nullptr;
+    });
 
     m_dlg->show();
     m_bench->run();

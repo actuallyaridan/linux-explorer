@@ -1,0 +1,16 @@
+[Unit]
+Description=Linux Update automatic updates
+After=network-online.target
+Wants=network-online.target
+# Without a limit, as a laptop can be offline for hours
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/linux-explorer/auto-update
+# It only fails when the package servers can't be reached, for example
+# because the computer has just woken up
+Restart=on-failure
+RestartSec=2min
+# checkupdates keeps its database in /tmp, where other users could tamper with it
+PrivateTmp=true

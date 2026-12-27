@@ -1,5 +1,6 @@
 #include "OptionsDialog.h"
 #include "Branding.h"
+#include "data/control/Branding.h"
 #include "aero/icons.h"
 #include "Settings.h"
 #include "aero/text.h"
@@ -328,6 +329,9 @@ QWidget *OptionsDialog::buildViewTab()
         tr("Names the system Windows rather than Linux, so the Control Panel "
            "shows Windows Update and, with the setting above on, the "
            "configuration folder is named Windows."));
+    m_windowsEdition = addCheck(naming, tr("Show Windows 7 as the edition in System"),
+        tr("The Control Panel's System page shows Windows 7 Ultimate and its "
+           "logo instead of your distribution's."));
 
     m_advanced->expandAll();
     layout->addWidget(m_advanced, 1);
@@ -423,6 +427,7 @@ void OptionsDialog::load()
     const bool friendly = Branding::windowsFriendlyMode();
     m_friendlyMode->setCheckState(0, state(friendly));
     m_windowsNames->setCheckState(0, state(Branding::useWindowsNames()));
+    m_windowsEdition->setCheckState(0, state(ControlPanel::Branding::fakeBadgeActive()));
 
     const bool contents = Settings::searchFileContents();
     m_namesAndContents->setChecked(contents);
@@ -453,6 +458,10 @@ void OptionsDialog::save()
 
     Branding::setWindowsFriendlyMode(checked(m_friendlyMode));
     Branding::setUseWindowsNames(checked(m_windowsNames));
+    if (checked(m_windowsEdition))
+        ControlPanel::Branding::setStyle(ControlPanel::Branding::Style::Windows7);
+    else
+        ControlPanel::Branding::setStyle(ControlPanel::Branding::Style::Distro);
 
     Settings::setSearchFileContents(m_namesAndContents->isChecked());
     Settings::setSearchSubfolders(m_includeSubfolders->isChecked());
@@ -480,6 +489,7 @@ void OptionsDialog::restoreDefaults()
         m_notifyUnmounted->setCheckState(0, Qt::Checked);
         m_friendlyMode->setCheckState(0, Qt::Unchecked);
         m_windowsNames->setCheckState(0, Qt::Unchecked);
+        m_windowsEdition->setCheckState(0, Qt::Unchecked);
         break;
 
     case 2:

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run by linux-explorer-restart.hook with the upgraded packages on stdin.
+# When one of them is in use right now, it writes /run/reboot-required, which
+# starts Explorer's restart popup. /run is emptied at every boot, so the file
+# goes away by itself once the computer has restarted
+
+# The running kernel's package, "linux-cachyos" from "(linux-cachyos@cachyos)"
+running_kernel="$(grep -oP '\(\K[^@)]*(?=@)' /proc/version)"
+
+needed=()
+while read -r package; do
+    case "$package" in
+        linux-firmware*)
+            needed+=("$package");;
+        linux|linux-*)
+            # Only the running kernel matters. Other kernels, headers and
+            # tools like linux-api-headers are used from the next boot anyway
+            [ "$package" = "$running_kernel" ] && needed+=("$package");;
+        nvidia*|lib32-nvidia-utils)
+            # Only when the NVIDIA driver is loaded
+            [ -d /sys/module/nvidia ] && needed+=("$package");;
+        *)
+            needed+=("$package");;
+    esac
+done
+
+[ ${#needed[@]} -eq 0 ] && exit 0
+
+# The same files Debian and Ubuntu use, so other tools understand them too
+touch /run/reboot-required
+printf '%s\n' "${needed[@]}" >> /run/reboot-required.pkgs
+echo "==> A restart is needed to finish installing ${needed[*]}"
+exit 0

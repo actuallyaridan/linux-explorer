@@ -511,14 +511,28 @@ void WeiBenchmark::run()
     if (m_running)
         return;
     m_running = true;
+    m_cancelled = false;
     m_result = WeiResult{};
     m_phase = Phase::Cpu;
-    emit progress(0, QStringLiteral("Assessing processor…"));
+    emit progress(0, QStringLiteral("Running the Processor Assessment"));
     startPhase();
+}
+
+void WeiBenchmark::cancel()
+{
+    m_cancelled = true;
 }
 
 void WeiBenchmark::startPhase()
 {
+    // The step under way cannot be interrupted, so it stops before the next
+    // one, without scores to save or report
+    if (m_cancelled) {
+        m_running = false;
+        m_phase = Phase::Idle;
+        return;
+    }
+
     switch (m_phase) {
     case Phase::Cpu:
     case Phase::Memory:
@@ -556,17 +570,17 @@ void WeiBenchmark::runWorkerPhase()
         case Phase::Cpu:
             m_result.cpuThroughputMBs = measured;
             m_phase = Phase::Memory;
-            emit progress(20, QStringLiteral("Assessing memory (RAM)…"));
+            emit progress(20, QStringLiteral("Running the Memory Assessment"));
             break;
         case Phase::Memory:
             m_result.memoryBandwidthMBs = measured;
             m_phase = Phase::Disk;
-            emit progress(40, QStringLiteral("Assessing primary hard disk…"));
+            emit progress(40, QStringLiteral("Running the Disk Assessment"));
             break;
         case Phase::Disk:
             m_result.diskReadMBs = measured;
             m_phase = Phase::Graphics;
-            emit progress(60, QStringLiteral("Assessing desktop graphics…"));
+            emit progress(60, QStringLiteral("Running the Aero Assessment"));
             break;
         default:
             break;
@@ -602,12 +616,12 @@ void WeiBenchmark::runGlPhase()
         if (phase == Phase::Graphics) {
             m_result.graphicsFps = benchGraphics();
             m_phase = Phase::Gaming;
-            emit progress(80, QStringLiteral("Assessing 3D gaming graphics…"));
+            emit progress(80, QStringLiteral("Running the 3D Graphics Assessment"));
         // Gaming
         } else {
             m_result.gamingFps = benchGaming();
             m_phase = Phase::Done;
-            emit progress(95, QStringLiteral("Computing scores…"));
+            emit progress(95, QStringLiteral("Calculating your scores"));
         }
         QTimer::singleShot(0, this, [this]() { startPhase(); });
     });

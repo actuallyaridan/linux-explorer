@@ -1,0 +1,9 @@
+[Desktop Entry]
+# The taskbar button of Linux Update's restart popup, as Win7's Windows
+# Update dialog has its own. Hidden from menus, as it isn't a program to start
+Name=Linux Update
+Icon=system-software-update
+Exec=explorer --update-tray
+Terminal=false
+Type=Application
+NoDisplay=true

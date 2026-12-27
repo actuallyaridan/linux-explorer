@@ -8,6 +8,7 @@
 
 #include "ui/control/LevelMeter.h"
 
+class QButtonGroup;
 class QTabWidget;
 class QVBoxLayout;
 class QScrollArea;
@@ -17,6 +18,8 @@ class QProcess;
 
 namespace ControlPanel {
 
+class SoundsTab;
+
 // A clone of the Windows 7 "Sound" dialog (Playback / Recording / Sounds /
 // Communications tabs), backed directly by the system, no KDE modules
 //
@@ -24,9 +27,9 @@ namespace ControlPanel {
 //     sources (`pactl list …`), mark the default, and "Set Default" writes
 //     `pactl set-default-sink/-source`, what the volume applets do, no
 //     privileges needed.
-//   * Communications (call-ducking) and Sounds (a Windows event-sound scheme)
-//     have no direct Linux equivalent, so those tabs mirror the UI and persist
-//     their choices locally
+//   * Sounds is KDE's sound theme and event sounds, see SoundsTab.
+//   * Communications (call-ducking) has no direct Linux equivalent, so that
+//     tab mirrors the UI and persists its choice locally
 class SoundDialog : public QDialog {
     Q_OBJECT
 
@@ -46,10 +49,11 @@ private:
     struct Device {
         // Pactl node name (the id used to set the default)
         QString name;
-        // E.g. "Speakers"
+        // What it is, e.g. "Speakers", or a monitor's name
+        QString title;
+        // Which one it is, e.g. "High Definition Audio Device"
         QString description;
-        // E.g. "High Definition Audio Device"
-        QString cardName;
+        bool    pluggedIn = true;
         int     volumePercent = 0;
         bool    muted = false;
     };
@@ -67,30 +71,37 @@ private:
         QToolButton          *setDefaultBtn = nullptr;
         QPushButton          *configureBtn = nullptr;
         QPushButton          *propertiesBtn = nullptr;
-        // The default device's meter
-        LevelMeter           *activeMeter = nullptr;
-        // Live parec capture
-        QProcess             *monitorProc = nullptr;
+        // One for each device
+        QList<LevelMeter *>   meters;
+        // The live parec captures behind them
+        QList<QProcess *>     captures;
     };
 
     QList<Device> gatherDevices(bool sinks) const;
     QString       defaultDevice(bool sinks) const;
 
     QWidget *buildDeviceTab(DeviceList &dl, bool sinks, const QString &prompt);
-    QWidget *buildSoundsTab();
     QWidget *buildCommunicationsTab();
 
     void rebuildRows(DeviceList &dl);
     void selectRow(DeviceList &dl, int index);
     void applyDefault(DeviceList &dl);
 
-    // Live level metering of the default device via parec on its monitor/source
+    // Live level metering via parec on the devices' monitors or the source
     void startMonitor(DeviceList &dl);
+    void startCapture(DeviceList &dl, int index);
     void stopMonitor(DeviceList &dl);
     // Start/stop to match the visible tab
     void updateMonitors();
 
     QTabWidget *m_tabs = nullptr;
+    QPushButton *m_apply = nullptr;
+    SoundsTab  *m_sounds = nullptr;
+    QButtonGroup *m_communications = nullptr;
+
+    // Writes the Sounds and Communications tabs' choices
+    void applyChanges();
+
     DeviceList  m_playback;
     DeviceList  m_recording;
 };

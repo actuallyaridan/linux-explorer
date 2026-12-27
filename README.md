@@ -30,7 +30,7 @@ sudo mv explorer-x86_64 /usr/local/bin/explorer
 It's made on CachyOS, but any distro with Qt6, KF6 and libAeroQt should work.
 
 ```bash
-sudo pacman -S qt6-base qt6-multimedia cmake kio kcoreaddons kwidgetsaddons kwindowsystem kio-extras libcups openssl zlib
+sudo pacman -S qt6-base qt6-multimedia cmake kio kcoreaddons kwidgetsaddons kwindowsystem knotifications kstatusnotifieritem kio-extras libcups fontconfig openssl zlib
 cmake -B build
 cmake --build build -j
 ./build/explorer
@@ -49,12 +49,19 @@ You don't need these, but some features won't work without them:
 `kdenetwork-filesharing` for browsing Samba shares\
 `polkit` for uninstalling programs from the Control Panel\
 `yay` for reinstalling AUR programs from the Control Panel\
-`ufw` for the Control Panel's Firewall page
+`ufw` for the Control Panel's Firewall page\
+`7zip` for getting the Windows 7 theme pictures from your own Windows 7 disc\
+`krdp` for Remote settings on the Control Panel's System page\
+`btrfs-assistant` or `timeshift` for System protection on the same page\
+`orca` for Start Narrator in the Ease of Access Center\
+`plasma-keyboard` for Start On-Screen Keyboard on the same page\
+`speech-dispatcher` and `espeak-ng` for reading that page aloud\
+[`linux-devmgmt`](https://github.com/actuallyaridan/linux-devmgmt) for the Control Panel's Devices and Printers page
 
-Everything except yay is in the official repos:
+Everything except yay and linux-devmgmt is in the official repos:
 
 ```bash
-sudo pacman -S --needed kio-extras kio-admin ark ffmpegthumbs kdegraphics-thumbnailers kdenetwork-filesharing polkit ufw
+sudo pacman -S --needed kio-extras kio-admin ark ffmpegthumbs kdegraphics-thumbnailers kdenetwork-filesharing polkit ufw 7zip
 ```
 
 ## The Control Panel
@@ -67,6 +74,8 @@ Most pages show real info from your system. Linux Update checks for and installs
 > Linux Update and Programs and Features use pacman, so they only work on Arch-based distros for now.
 
 If you don't want the Control Panel, go to **Organize > Folder and search options** and pick **Explorer only** under **Programs**. That turns it off and takes it out of the Start menu. You can also go the other way with **Control Panel only**.
+
+To make the System page show Windows 7 instead of your distro, tick **Show Windows 7 as the edition in System** on the **View** tab of the same window. In Control Panel only mode, you can also click the logo on the System page.
 
 ## Making it your default file manager
 

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>actuallyaridan</vendor>
+  <vendor_url>https://github.com/actuallyaridan/linux-explorer</vendor_url>
+
+  <!-- Runs update-install, which takes no arguments and can only start a
+       full upgrade from the system's repositories. "Allow all users to
+       install updates" adds a rule that lets local users skip the password -->
+  <action id="org.linuxexplorer.update.install">
+    <description>Install updates</description>
+    <message>Authentication is required to install updates</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linux-explorer/update-install</annotate>
+  </action>
+
+  <!-- Runs update-settings from Linux Update's "Change settings" -->
+  <action id="org.linuxexplorer.update.settings">
+    <description>Change how updates are installed</description>
+    <message>Authentication is required to change how updates are installed</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linux-explorer/update-settings</annotate>
+  </action>
+  <!-- Runs aur-pacman for yay while AUR updates are installed. Always an
+       administrator, as installing a package you built is as good as root.
+       Remembered for a few minutes, so yay's calls share one password -->
+  <action id="org.linuxexplorer.update.aur">
+    <description>Install AUR updates</description>
+    <message>Authentication is required to install AUR updates</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linux-explorer/aur-pacman</annotate>
+  </action>
+</policyconfig>

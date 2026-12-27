@@ -1,4 +1,5 @@
 #include "ui/control/dialogs/SoundDialog.h"
+#include "ui/control/dialogs/SoundsTab.h"
 #include "MessageBoxes.h"
 #include "ui/control/IconHelper.h"
 #include "data/control/Branding.h"
@@ -12,22 +13,19 @@
 #include <QMenu>
 #include <QScrollArea>
 #include <QFrame>
-#include <QCheckBox>
 #include <QRadioButton>
 #include <QButtonGroup>
-#include <QComboBox>
-#include <QTreeWidget>
-#include <QTreeWidgetItem>
-#include <QDialogButtonBox>
 #include <QFont>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QFile>
 #include <QSettings>
 #include <QMouseEvent>
 #include <QEvent>
 #include <QRegularExpression>
+#include <QImage>
+#include <QLinearGradient>
 #include <QPainter>
+#include <QRadialGradient>
 #include <QPixmap>
 #include <QIcon>
 #include <QPolygonF>
@@ -67,38 +65,112 @@ QIcon deviceIcon(const QString &label, bool sinks)
                       "preferences-desktop-sound"});
 }
 
-// Compose the device glyph with the green "default" check badge, as Windows
-// overlays on the default device
-QPixmap devicePixmap(const QIcon &icon, int size, bool isDefault)
+// Measured on Win7's window
+const int IconSize = 48;
+const int RowHeight = 53;
+
+// The device's icon with Win7's badge on its corner: a green tick for the
+// default one, or a red arrow and no colours for one that isn't plugged in
+QPixmap devicePixmap(const QIcon &icon, bool isDefault, bool pluggedIn, qreal ratio)
 {
-    QPixmap pm(size, size);
-    pm.fill(Qt::transparent);
-    QPainter painter(&pm);
+    // The badge hangs over the icon's right and bottom edges
+    const QSize size(IconSize + 5, IconSize + 2);
+    QPixmap pixmap(size * ratio);
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.drawPixmap(0, 0, icon.pixmap(size, size));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
-    if (isDefault) {
-        const double badge = size * 0.46;
-        const double x = size - badge;
-        const double y = size - badge;
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#FFFFFF"));
-        painter.drawEllipse(QRectF(x - 1, y - 1, badge + 2, badge + 2));
-        painter.setBrush(QColor("#3FA535"));
-        painter.drawEllipse(QRectF(x, y, badge, badge));
-
-        QPen tickPen(QColor("#FFFFFF"), qMax(1.4, badge * 0.14));
-        tickPen.setCapStyle(Qt::RoundCap);
-        tickPen.setJoinStyle(Qt::RoundJoin);
-        painter.setPen(tickPen);
-        painter.setBrush(Qt::NoBrush);
-        QPolygonF check;
-        check << QPointF(x + badge * 0.24, y + badge * 0.52)
-              << QPointF(x + badge * 0.42, y + badge * 0.70)
-              << QPointF(x + badge * 0.78, y + badge * 0.28);
-        painter.drawPolyline(check);
+    QPixmap device = icon.pixmap(QSize(IconSize, IconSize), ratio);
+    if (!pluggedIn) {
+        QImage grey = device.toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < grey.height(); ++y) {
+            for (int x = 0; x < grey.width(); ++x) {
+                const QRgb pixel = grey.pixel(x, y);
+                // Paler too, as black headphones would hardly change
+                const int light = 110 + qGray(pixel) * 145 / 255;
+                grey.setPixel(x, y, qRgba(light, light, light, qAlpha(pixel)));
+            }
+        }
+        grey.setDevicePixelRatio(device.devicePixelRatio());
+        device = QPixmap::fromImage(grey);
     }
-    return pm;
+    painter.drawPixmap(0, 0, device);
+
+    const QRectF badge(size.width() - 17.5, size.height() - 17.5, 17, 17);
+    if (!pluggedIn) {
+        QLinearGradient face(badge.topLeft(), badge.bottomLeft());
+        face.setColorAt(0.0, Qt::white);
+        face.setColorAt(1.0, QColor(0xDA, 0xDA, 0xDA));
+        painter.setPen(QPen(QColor(0x7A, 0x7A, 0x7A), 1));
+        painter.setBrush(face);
+        painter.drawEllipse(badge.adjusted(1, 1, -1, -1));
+
+        const QPointF middle = badge.center();
+        QPolygonF arrow;
+        arrow << middle + QPointF(-1.7, -4) << middle + QPointF(1.7, -4)
+              << middle + QPointF(1.7, 0) << middle + QPointF(4, 0)
+              << middle + QPointF(0, 4.3) << middle + QPointF(-4, 0)
+              << middle + QPointF(-1.7, 0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(0xC4, 0x1E, 0x1E));
+        painter.drawPolygon(arrow);
+    } else if (isDefault) {
+        // Lit from below, like glass
+        QRadialGradient glass(badge.center() + QPointF(0, 5), 12);
+        glass.setColorAt(0.0, QColor(0x5B, 0xD8, 0x2E));
+        glass.setColorAt(1.0, QColor(0x12, 0x86, 0x10));
+        painter.setPen(QPen(QColor(0xE4, 0xF2, 0xE2), 1));
+        painter.setBrush(glass);
+        painter.drawEllipse(badge);
+
+        QPolygonF tick;
+        tick << badge.topLeft() + QPointF(4.2, 9.0)
+             << badge.topLeft() + QPointF(7.2, 12.6)
+             << badge.topLeft() + QPointF(12.6, 4.0);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(Qt::white, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(tick);
+    }
+    return pixmap;
+}
+
+// What a device is called in Win7: its kind, or the name of the monitor whose
+// speakers it is
+QString deviceTitle(const QString &hints, const QString &alsaName, bool sinks)
+{
+    const QString lower = hints.toLower();
+    if (lower.contains("headset"))
+        return QStringLiteral("Headset");
+    if (!sinks) {
+        if (lower.contains("line-in") || lower.contains("linein"))
+            return QStringLiteral("Line In");
+        return QStringLiteral("Microphone");
+    }
+    if (lower.contains("headphone"))
+        return QStringLiteral("Headphones");
+    if (lower.contains("hdmi") || lower.contains("displayport")) {
+        // "HDMI 0" and the like when the monitor doesn't give a name
+        if (!alsaName.isEmpty() && !alsaName.startsWith(QLatin1String("HDMI")))
+            return alsaName;
+        return QStringLiteral("Digital Display Audio");
+    }
+    if (lower.contains("iec958") || lower.contains("spdif"))
+        return QStringLiteral("Digital Audio (S/PDIF)");
+    return QStringLiteral("Speakers");
+}
+
+// Text that ends in "..." where the space does, with all of it as a tooltip
+QLabel *elidedLabel(const QString &text, const char *color, int width)
+{
+    QLabel *label = Aero::label(text, 9, color);
+    const QString shown = label->fontMetrics().elidedText(text, Qt::ElideRight, width);
+    if (shown != text) {
+        label->setText(shown);
+        label->setToolTip(text);
+    }
+    return label;
 }
 
 } // namespace
@@ -119,8 +191,17 @@ QList<SoundDialog::Device> SoundDialog::gatherDevices(bool sinks) const
     Device cur;
     QString curName;
     bool in = false;
+    QString alsaName;
+    QString activePort;
+    // Lines such as "analog-output-headphones: Headphones (..., not available)"
+    QHash<QString, bool> portAvailable;
+    static const QRegularExpression portRe(
+        QStringLiteral("^([^\\s:]+): .*\\(type: .*\\)$"));
 
     auto flush = [&]() {
+        cur.title = deviceTitle(curName + QLatin1Char(' ') + activePort,
+                                alsaName, sinks);
+        cur.pluggedIn = portAvailable.value(activePort, true);
         // Skip monitor sources and the dummy sink; they aren't real devices
         if (in && !curName.endsWith(QLatin1String(".monitor"))
             && curName != QLatin1String("auto_null"))
@@ -134,6 +215,9 @@ QList<SoundDialog::Device> SoundDialog::gatherDevices(bool sinks) const
             flush();
             cur = Device();
             curName.clear();
+            alsaName.clear();
+            activePort.clear();
+            portAvailable.clear();
             in = true;
         } else if (line.startsWith(u"Name:")) {
             curName = line.mid(5).trimmed().toString();
@@ -146,11 +230,13 @@ QList<SoundDialog::Device> SoundDialog::gatherDevices(bool sinks) const
             const auto match = volRe.match(line.toString());
             if (match.hasMatch())
                 cur.volumePercent = match.captured(1).toInt();
-        } else if (line.startsWith(u"alsa.card_name = \"")) {
-            QString cardName = line.mid(18).toString();
-            if (cardName.endsWith(QLatin1Char('"')))
-                cardName.chop(1);
-            cur.cardName = cardName;
+        } else if (line.startsWith(u"alsa.name = \"")) {
+            alsaName = line.mid(13).chopped(1).trimmed().toString();
+        } else if (line.startsWith(u"Active Port:")) {
+            activePort = line.mid(12).trimmed().toString();
+        } else if (portRe.matchView(line).hasMatch()) {
+            const QString port = line.left(line.indexOf(u':')).toString();
+            portAvailable.insert(port, !line.endsWith(u"not available)"));
         }
     }
     flush();
@@ -173,11 +259,14 @@ SoundDialog::SoundDialog(QWidget *parent)
     setWindowIcon(Aero::themeIcon({"preferences-desktop-sound", "audio-card",
                              "multimedia-volume-control"}));
     setModal(true);
+    // Win7's has a close button only
+    setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint
+                   | Qt::WindowCloseButtonHint);
     setStyleSheet(QStringLiteral("SoundDialog { background: %1; }")
         .arg(QLatin1String(Aero::Palette::FooterSurface)));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(9, 9, 9, 9);
+    root->setContentsMargins(6, 7, 7, 8);
     root->setSpacing(8);
 
     m_tabs = new QTabWidget;
@@ -187,24 +276,57 @@ SoundDialog::SoundDialog(QWidget *parent)
     m_tabs->addTab(buildDeviceTab(m_recording, false,
         QStringLiteral("Select a recording device below to modify its settings:")),
         QStringLiteral("Recording"));
-    m_tabs->addTab(buildSoundsTab(), QStringLiteral("Sounds"));
+    m_sounds = new SoundsTab;
+    m_tabs->addTab(m_sounds, QStringLiteral("Sounds"));
     m_tabs->addTab(buildCommunicationsTab(), QStringLiteral("Communications"));
     root->addWidget(m_tabs, 1);
 
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok
-                                         | QDialogButtonBox::Cancel
-                                         | QDialogButtonBox::Apply);
-    root->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    // Not a QDialogButtonBox, which orders its buttons the way KDE does
+    auto *buttons = new QHBoxLayout;
+    buttons->setSpacing(8);
+    buttons->addStretch(1);
+    auto addButton = [buttons](const QString &text) {
+        auto *button = new QPushButton(text);
+        button->setMinimumWidth(75);
+        buttons->addWidget(button);
+        return button;
+    };
+    QPushButton *ok = addButton(QStringLiteral("OK"));
+    ok->setDefault(true);
+    QPushButton *cancel = addButton(QStringLiteral("Cancel"));
+    m_apply = addButton(QStringLiteral("Apply"));
+    // Until there is something to apply
+    m_apply->setEnabled(false);
+    root->addLayout(buttons);
 
-    // Meter only the device on the visible tab (and don't hold the mic open
+    connect(ok, &QPushButton::clicked, this, [this]() {
+        applyChanges();
+        accept();
+    });
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_apply, &QPushButton::clicked, this, &SoundDialog::applyChanges);
+    connect(m_sounds, &SoundsTab::changed, m_apply, [this]() { m_apply->setEnabled(true); });
+    connect(m_communications, &QButtonGroup::idClicked, m_apply,
+            [this]() { m_apply->setEnabled(true); });
+
+    // Meter only the devices on the visible tab (and don't hold the mic open
     // except while the Recording tab is shown)
     connect(m_tabs, &QTabWidget::currentChanged,
             this, [this](int) { updateMonitors(); });
     updateMonitors();
 
-    setFixedSize(410, 446);
+    setFixedSize(400, 456);
+}
+
+void SoundDialog::applyChanges()
+{
+    // Nothing is written unless something changed
+    if (!m_apply->isEnabled())
+        return;
+    m_sounds->apply();
+    QSettings().setValue(QStringLiteral("sound/communications"),
+                         m_communications->checkedId());
+    m_apply->setEnabled(false);
 }
 
 SoundDialog::~SoundDialog()
@@ -233,7 +355,7 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
         Aero::panelSheet(QStringLiteral("devPage"),
                          Aero::Palette::Surface));
     auto *column = new QVBoxLayout(page);
-    column->setContentsMargins(14, 12, 14, 12);
+    column->setContentsMargins(14, 11, 11, 11);
     column->setSpacing(8);
 
     auto *promptLabel = new QLabel(prompt);
@@ -245,13 +367,13 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
     scroll->setWidgetResizable(true);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setStyleSheet(
-        QStringLiteral("QScrollArea { border: 1px solid #A0A0A0; background: %1; }")
+        QStringLiteral("QScrollArea { border: 1px solid #828790; background: %1; }")
             .arg(QLatin1String(Aero::Palette::Surface)));
     auto *container = new QWidget;
     container->setStyleSheet(QStringLiteral("background: %1;")
         .arg(QLatin1String(Aero::Palette::Surface)));
     dl.box = new QVBoxLayout(container);
-    dl.box->setContentsMargins(0, 0, 0, 0);
+    dl.box->setContentsMargins(1, 1, 1, 1);
     dl.box->setSpacing(0);
     scroll->setWidget(container);
     column->addWidget(scroll, 1);
@@ -262,7 +384,6 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
     btnRow->setSpacing(8);
 
     dl.configureBtn = new QPushButton(QStringLiteral("Configure"));
-    dl.configureBtn->setCursor(Qt::PointingHandCursor);
     btnRow->addWidget(dl.configureBtn);
     btnRow->addStretch(1);
 
@@ -270,7 +391,6 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
     dl.setDefaultBtn->setText(QStringLiteral("Set Default"));
     dl.setDefaultBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
     dl.setDefaultBtn->setPopupMode(QToolButton::MenuButtonPopup);
-    dl.setDefaultBtn->setCursor(Qt::PointingHandCursor);
     auto *menu = new QMenu(dl.setDefaultBtn);
     menu->addAction(QStringLiteral("Default Device"),
                     this, [this, &dl]() { applyDefault(dl); });
@@ -282,20 +402,16 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
     btnRow->addWidget(dl.setDefaultBtn);
 
     dl.propertiesBtn = new QPushButton(QStringLiteral("Properties"));
-    dl.propertiesBtn->setCursor(Qt::PointingHandCursor);
     connect(dl.propertiesBtn, &QPushButton::clicked, this, [this, &dl]() {
         if (dl.selected < 0 || dl.selected >= dl.devices.size())
             return;
         const Device &device = dl.devices[dl.selected];
-        QString card = device.cardName;
-        if (card.isEmpty())
-            card = QStringLiteral("Audio Device");
         QString muted;
         if (device.muted)
             muted = QStringLiteral("  (muted)");
         MessageBoxes::showInformation(this,
-            QStringLiteral("%1 Properties").arg(device.description),
-            QStringLiteral("%1\n%2").arg(device.description, card),
+            QStringLiteral("%1 Properties").arg(device.title),
+            QStringLiteral("%1\n%2").arg(device.title, device.description),
             QStringLiteral("Volume: %1%%2").arg(device.volumePercent).arg(muted));
     });
     btnRow->addWidget(dl.propertiesBtn);
@@ -304,28 +420,21 @@ QWidget *SoundDialog::buildDeviceTab(DeviceList &dl, bool sinks,
 
     rebuildRows(dl);
 
-    // Pre-select the default device (or the first one)
-    int initial = 0;
-    for (int i = 0; i < dl.devices.size(); ++i)
-        if (dl.devices[i].name == dl.defaultName)
-            initial = i;
-    if (!dl.devices.isEmpty())
-        selectRow(dl, initial);
-    else {
-        dl.setDefaultBtn->setEnabled(false);
-        dl.propertiesBtn->setEnabled(false);
-        dl.configureBtn->setEnabled(false);
-    }
+    // As in Win7, nothing is selected at first and the buttons wait for it
+    dl.setDefaultBtn->setEnabled(false);
+    dl.propertiesBtn->setEnabled(false);
+    // Speaker setup has no counterpart here
+    dl.configureBtn->setEnabled(false);
 
     return page;
 }
 
 void SoundDialog::rebuildRows(DeviceList &dl)
 {
-    // The old meter widget is about to be deleted, so stop the capture feeding
-    // it first; callers restart it via updateMonitors once rows are rebuilt
+    // The old meters are about to be deleted, so stop the captures feeding
+    // them first; callers restart it via updateMonitors once rows are rebuilt
     stopMonitor(dl);
-    dl.activeMeter = nullptr;
+    dl.meters.clear();
 
     // Fully rebuild: clear the list (rows + trailing stretch), then re-add
     while (QLayoutItem *item = dl.box->takeAt(0)) {
@@ -353,56 +462,43 @@ void SoundDialog::rebuildRows(DeviceList &dl)
 
         auto *row = new QWidget;
         row->setObjectName("devRow");
-        row->setAutoFillBackground(true);
-        row->setCursor(Qt::PointingHandCursor);
+        row->setAttribute(Qt::WA_StyledBackground);
+        row->setFixedHeight(RowHeight);
         auto *rowLayout = new QHBoxLayout(row);
-        rowLayout->setContentsMargins(8, 7, 8, 7);
-        rowLayout->setSpacing(10);
+        rowLayout->setContentsMargins(3, 0, 10, 0);
+        rowLayout->setSpacing(0);
 
         auto *icon = new QLabel;
-        icon->setFixedSize(44, 44);
-        icon->setPixmap(devicePixmap(
-            deviceIcon(device.description + ' ' + device.name, dl.sinks), 44, isDefault));
+        icon->setPixmap(devicePixmap(deviceIcon(device.title, dl.sinks), isDefault,
+                                     device.pluggedIn, devicePixelRatioF()));
         icon->setStyleSheet("background: transparent;");
         rowLayout->addWidget(icon, 0, Qt::AlignVCenter);
+        rowLayout->addSpacing(8);
 
+        // What the row leaves between the icon and the meter
+        const int textWidth = 250;
+        const char *const detailColor = "#808080";
         auto *textCol = new QVBoxLayout;
         textCol->setContentsMargins(0, 0, 0, 0);
         textCol->setSpacing(0);
+        textCol->addStretch(1);
+        textCol->addWidget(elidedLabel(device.title, Aero::Palette::Text, textWidth));
+        textCol->addWidget(elidedLabel(device.description, detailColor, textWidth));
 
-        QString displayName = device.description;
-        if (displayName.isEmpty())
-            displayName = device.name;
-        auto *name = new QLabel(displayName);
-        Aero::setPointSize(name, 9);
-        Win7::setBold(name, true);
-        name->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(QLatin1String(Aero::Palette::Text)));
-        textCol->addWidget(name);
-
-        QString cardLine = device.cardName;
-        if (cardLine.isEmpty() || cardLine == device.description)
-            cardLine = QStringLiteral("Audio Device");
-        auto *card = new QLabel(cardLine);
-        Aero::setPointSize(card, 9);
-        card->setStyleSheet("color: #333333; background: transparent;");
-        textCol->addWidget(card);
-
-        QString statusText = QStringLiteral("Ready");
-        if (isDefault)
-            statusText = QStringLiteral("Default Device");
-        auto *status = new QLabel(statusText);
-        Aero::setPointSize(status, 9);
-        status->setStyleSheet("color: #333333; background: transparent;");
-        textCol->addWidget(status);
-
+        QString status = QStringLiteral("Ready");
+        if (!device.pluggedIn)
+            status = QStringLiteral("Not plugged in");
+        else if (isDefault)
+            status = QStringLiteral("Default Device");
+        textCol->addWidget(Aero::label(status, 9, detailColor));
+        textCol->addStretch(1);
         rowLayout->addLayout(textCol, 1);
 
+        // Win7 has none beside a device that isn't there
         auto *meter = new LevelMeter;
         rowLayout->addWidget(meter, 0, Qt::AlignVCenter);
-        if (isDefault)
-            // The device whose level we capture live
-            dl.activeMeter = meter;
+        meter->setVisible(device.pluggedIn);
+        dl.meters << meter;
 
         row->installEventFilter(this);
         dl.rowToIndex.insert(row, i);
@@ -425,21 +521,24 @@ void SoundDialog::selectRow(DeviceList &dl, int index)
             continue;
         if (it.value() == index) {
             rowWidget->setStyleSheet(
-                "#devRow { background: #CDE6FF; border: 1px solid #7DA2CE; }");
+                "#devRow { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+                " stop:0 #DCEBFC, stop:1 #C1DBFC); border: 1px solid #7DA2CE;"
+                " border-radius: 2px; }");
         } else {
             rowWidget->setStyleSheet(
                 "#devRow { background: transparent; border: 1px solid transparent; }");
         }
     }
 
+    const Device &device = dl.devices[index];
     dl.propertiesBtn->setEnabled(true);
-    dl.configureBtn->setEnabled(true);
-    dl.setDefaultBtn->setEnabled(dl.devices[index].name != dl.defaultName);
+    dl.setDefaultBtn->setEnabled(device.pluggedIn && device.name != dl.defaultName);
 }
 
 void SoundDialog::applyDefault(DeviceList &dl)
 {
-    if (dl.selected < 0 || dl.selected >= dl.devices.size())
+    if (dl.selected < 0 || dl.selected >= dl.devices.size()
+        || !dl.devices[dl.selected].pluggedIn)
         return;
     QString command = QStringLiteral("set-default-source");
     if (dl.sinks)
@@ -449,26 +548,38 @@ void SoundDialog::applyDefault(DeviceList &dl)
     dl.defaultName = defaultDevice(dl.sinks);
     rebuildRows(dl);
     selectRow(dl, dl.selected);
-    // The meter now belongs to the new default device
     updateMonitors();
 }
 
 // Live level metering
 void SoundDialog::startMonitor(DeviceList &dl)
 {
-    if (dl.monitorProc || !dl.activeMeter || dl.defaultName.isEmpty())
+    if (!dl.captures.isEmpty())
         return;
 
+    for (int i = 0; i < dl.devices.size(); ++i) {
+        // Every output, as any of them may be playing. Of the microphones only
+        // the default one, as opening a Bluetooth headset's would switch its
+        // sound to telephone quality
+        const bool isDefault = dl.devices[i].name == dl.defaultName;
+        if (dl.devices[i].pluggedIn && (dl.sinks || isDefault))
+            startCapture(dl, i);
+    }
+}
+
+void SoundDialog::startCapture(DeviceList &dl, int index)
+{
     // Capture the sink's monitor (playback) or the source itself (recording) as
     // mono s16le and drive the meter from each chunk's peak amplitude
-    QString source = dl.defaultName;
+    QString source = dl.devices[index].name;
     if (dl.sinks)
         source += QStringLiteral(".monitor");
     auto *proc = new QProcess(this);
-    dl.monitorProc = proc;
-    LevelMeter *meter = dl.activeMeter;
+    dl.captures << proc;
+    LevelMeter *meter = dl.meters[index];
     connect(proc, &QProcess::readyReadStandardOutput, meter, [proc, meter]() {
-        const QByteArray data = proc->readAllStandardOutput();
+        // Whole samples of two bytes, leaving half a one for the next time
+        const QByteArray data = proc->read(proc->bytesAvailable() / 2 * 2);
         const int count = data.size() / 2;
         const auto *samples =
             reinterpret_cast<const qint16 *>(data.constData());
@@ -482,19 +593,21 @@ void SoundDialog::startMonitor(DeviceList &dl)
     });
     proc->start(QStringLiteral("parec"),
                 { QStringLiteral("--format=s16le"), QStringLiteral("--channels=1"),
-                  QStringLiteral("--rate=22050"), QStringLiteral("--latency-msec=60"),
+                  QStringLiteral("--rate=22050"), QStringLiteral("--latency-msec=30"),
                   QStringLiteral("-d"), source });
 }
 
 void SoundDialog::stopMonitor(DeviceList &dl)
 {
-    if (!dl.monitorProc)
-        return;
-    dl.monitorProc->kill();
-    dl.monitorProc->deleteLater();
-    dl.monitorProc = nullptr;
-    if (dl.activeMeter)
-        dl.activeMeter->setLevel(0);
+    for (QProcess *proc : std::as_const(dl.captures)) {
+        proc->disconnect();
+        proc->kill();
+        proc->waitForFinished(200);
+        proc->deleteLater();
+    }
+    dl.captures.clear();
+    for (LevelMeter *meter : std::as_const(dl.meters))
+        meter->setLevel(0);
 }
 
 void SoundDialog::updateMonitors()
@@ -509,127 +622,6 @@ void SoundDialog::updateMonitors()
         startMonitor(m_recording);
     else
         stopMonitor(m_recording);
-}
-
-// Sounds tab
-QWidget *SoundDialog::buildSoundsTab()
-{
-    auto *page = new QWidget;
-    page->setObjectName("sndPage");
-    page->setStyleSheet(
-        Aero::panelSheet(QStringLiteral("sndPage"),
-                         Aero::Palette::Surface));
-    auto *column = new QVBoxLayout(page);
-    column->setContentsMargins(14, 14, 14, 12);
-    column->setSpacing(6);
-
-    QSettings settings;
-
-    auto para = [&](const QString &text) {
-        auto *label = new QLabel(text);
-        Aero::setPointSize(label, 9);
-        label->setWordWrap(true);
-        column->addWidget(label);
-        return label;
-    };
-
-    para(Branding::brand("A sound theme is a set of sounds applied to events in "
-                         "Linux. You can select an existing scheme or save one "
-                         "you have modified."));
-
-    auto *schemeLabel = new QLabel(QStringLiteral("Sound Scheme:"));
-    Aero::setPointSize(schemeLabel, 9);
-    column->addWidget(schemeLabel);
-
-    auto *schemeRow = new QHBoxLayout;
-    schemeRow->setSpacing(8);
-    auto *scheme = new QComboBox;
-    scheme->addItems({ Branding::brand("Linux Default"),
-                       QStringLiteral("No Sounds") });
-    scheme->setCurrentIndex(
-        settings.value(QStringLiteral("sound/scheme"), 0).toInt());
-    scheme->setObjectName(QStringLiteral("soundScheme"));
-    schemeRow->addWidget(scheme, 1);
-    auto *saveAs = new QPushButton(QStringLiteral("Save As…"));
-    schemeRow->addWidget(saveAs);
-    auto *del = new QPushButton(QStringLiteral("Delete"));
-    del->setEnabled(false);
-    schemeRow->addWidget(del);
-    column->addLayout(schemeRow);
-    column->addSpacing(2);
-
-    para(QStringLiteral("To change sounds, click a program event in the "
-                        "following list and then select a sound to apply. You "
-                        "can save the changes as a new sound scheme."));
-
-    auto *eventsLabel = new QLabel(QStringLiteral("Program Events:"));
-    Aero::setPointSize(eventsLabel, 9);
-    column->addWidget(eventsLabel);
-
-    auto *tree = new QTreeWidget;
-    tree->setHeaderHidden(true);
-    tree->setRootIsDecorated(true);
-    tree->setStyleSheet("QTreeWidget { border: 1px solid #A0A0A0; }");
-    auto *rootItem = new QTreeWidgetItem(tree, { Branding::os() });
-    rootItem->setIcon(0, Aero::themeIcon({"computer", "start-here"}));
-    const QStringList events = {
-        "Asterisk", "Close Program", "Critical Battery Alarm", "Critical Stop",
-        "Default Beep", "Desktop Mail Notification", "Device Connect",
-        "Device Disconnect", "Device Failed to Connect", "Empty Recycle Bin",
-        "Exclamation", "Low Battery Alarm", "New Fax Sound",
-        "Notification", "System Notification", "Windows Logoff",
-    };
-    const QIcon evIcon = Aero::themeIcon({"audio-volume-high", "audio-speakers"});
-    for (const QString &e : events) {
-        auto *it = new QTreeWidgetItem(rootItem, { e });
-        it->setIcon(0, evIcon);
-    }
-    rootItem->setExpanded(true);
-    column->addWidget(tree, 1);
-
-    auto *startup = new QCheckBox(Branding::brand("Play Linux Startup sound"));
-    Aero::setPointSize(startup, 9);
-    startup->setChecked(
-        settings.value(QStringLiteral("sound/startupSound"), true).toBool());
-    startup->setObjectName(QStringLiteral("startupSound"));
-    column->addWidget(startup);
-
-    auto *soundsLabel = new QLabel(QStringLiteral("Sounds:"));
-    Aero::setPointSize(soundsLabel, 9);
-    column->addWidget(soundsLabel);
-
-    auto *soundsRow = new QHBoxLayout;
-    soundsRow->setSpacing(8);
-    auto *soundsCombo = new QComboBox;
-    soundsCombo->addItem(QStringLiteral("(None)"));
-    soundsRow->addWidget(soundsCombo, 1);
-    auto *test = new QPushButton(QStringLiteral("Test"));
-    test->setIcon(Aero::themeIcon({"media-playback-start"}));
-    connect(test, &QPushButton::clicked, this, []() {
-        // Best-effort preview of a system sound
-        for (const char *f : { "/usr/share/sounds/freedesktop/stereo/bell.oga",
-                               "/usr/share/sounds/freedesktop/stereo/message.oga",
-                               "/usr/share/sounds/alsa/Front_Center.wav" }) {
-            if (QFile::exists(QString::fromLatin1(f))) {
-                QProcess::startDetached(QStringLiteral("paplay"),
-                                        { QString::fromLatin1(f) });
-                break;
-            }
-        }
-    });
-    soundsRow->addWidget(test);
-    auto *browse = new QPushButton(QStringLiteral("Browse…"));
-    soundsRow->addWidget(browse);
-    column->addLayout(soundsRow);
-
-    // Persist the cosmetic choices when the dialog is accepted
-    connect(this, &QDialog::accepted, this, [scheme, startup]() {
-        QSettings st;
-        st.setValue(QStringLiteral("sound/scheme"), scheme->currentIndex());
-        st.setValue(QStringLiteral("sound/startupSound"), startup->isChecked());
-    });
-
-    return page;
 }
 
 // Communications tab
@@ -667,7 +659,7 @@ QWidget *SoundDialog::buildCommunicationsTab()
     column->addWidget(prompt);
     column->addSpacing(8);
 
-    auto *group = new QButtonGroup(this);
+    m_communications = new QButtonGroup(this);
     const QStringList options = {
         QStringLiteral("Mute all other sounds"),
         QStringLiteral("Reduce the volume of other sounds by 80%"),
@@ -680,18 +672,13 @@ QWidget *SoundDialog::buildCommunicationsTab()
         auto *radio = new QRadioButton(options[i]);
         Aero::setPointSize(radio, 9);
         radio->setChecked(i == chosen);
-        group->addButton(radio, i);
+        m_communications->addButton(radio, i);
         auto *row = new QHBoxLayout;
         row->setContentsMargins(14, 0, 0, 0);
         row->addWidget(radio);
         column->addLayout(row);
         column->addSpacing(6);
     }
-
-    connect(this, &QDialog::accepted, this, [group]() {
-        QSettings st;
-        st.setValue(QStringLiteral("sound/communications"), group->checkedId());
-    });
 
     column->addStretch(1);
     return page;

@@ -29,6 +29,8 @@ inline constexpr auto LinkText = "#1F4E99";
 inline constexpr auto LinkHover = "#0033AA";
 inline constexpr auto CrumbHover = "#003399";
 inline constexpr auto HeadingText = "#1A3C7A";
+// The Control Panel's sidebar
+inline constexpr auto SidebarText = "#151C55";
 
 // Painted glyphs
 inline constexpr auto ArrowFill = "#3C3C3C";

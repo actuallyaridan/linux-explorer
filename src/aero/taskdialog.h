@@ -30,6 +30,9 @@ public:
     // Win7 pads dialog content by 16px, and content reaching the edges clears it
     void setContentMargins(const QMargins &margins);
 
+    // The command strip keeps 12px at the sides unless a window needs more
+    void setFooterMargins(const QMargins &margins);
+
     // A word wrapped line beside the icon
     void addLine(QLabel *line);
 

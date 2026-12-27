@@ -22,7 +22,6 @@ protected:
 private:
     QWidget *buildGeneralTab();
     QWidget *buildHardwareTab();
-    void     showFunctionProperties();
 
     ShellDevice m_dev;
     bool        m_sizeAdjusted = false;

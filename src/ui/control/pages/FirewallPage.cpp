@@ -2,6 +2,7 @@
 #include "data/control/ConfFile.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/Win7Ui.h"
+#include "ui/control/TaskLinks.h"
 #include "data/control/Branding.h"
 
 #include <QScrollArea>
@@ -14,6 +15,8 @@
 #include <QFile>
 #include <QHostInfo>
 #include "aero/palette.h"
+
+#include <initializer_list>
 
 namespace ControlPanel {
 
@@ -86,10 +89,10 @@ QList<SidebarLink> FirewallPage::sidebarLinks()
 {
     return {
         Nav::plain("Allow a program or feature through Linux Firewall"),
-        Nav::plain("Change notification settings"),
-        Nav::plain("Turn Linux Firewall on or off"),
-        Nav::plain("Restore defaults"),
-        Nav::plain("Advanced settings"),
+        Nav::shielded(Nav::plain("Change notification settings")),
+        Nav::shielded(Nav::plain("Turn Linux Firewall on or off")),
+        Nav::shielded(Nav::plain("Restore defaults")),
+        Nav::shielded(Nav::plain("Advanced settings")),
         Nav::plain("Troubleshoot my network"),
     };
 }
@@ -126,143 +129,165 @@ static QString notifyText(const QString &logLevel)
     return Branding::brand("Notify me when Linux Firewall blocks a new program");
 }
 
-QWidget *FirewallPage::buildLocationPanel(const QString &title,
-                                          const QString &connState,
-                                          bool expanded,
-                                          const FwInfo &info)
+// Measured on Win7's page
+static const char *const PanelBorder = "#ABAFDA";
+static const int PanelWidth = 580;
+static const int HeaderHeight = 30;
+static const int AccentWidth = 20;
+static const int TextInset = 5;
+static const int ValueColumn = 287;
+
+static QLabel *iconLabel(std::initializer_list<const char *> names, int size)
 {
+    auto *label = new QLabel;
+    label->setFixedSize(size, size);
+    label->setPixmap(Aero::themeIcon(names).pixmap(size, size));
+    label->setStyleSheet("background: transparent;");
+    return label;
+}
+
+QWidget *FirewallPage::buildLocationPanel(Location location, bool connected,
+                                          bool expanded, const FwInfo &info)
+{
+    QString title = QStringLiteral("Public networks");
+    QString caption = QStringLiteral("Networks in public places such as airports "
+                                     "or coffee shops");
+    QString activeCaption = QStringLiteral("Active public networks:");
+    if (location == Location::Private) {
+        title = QStringLiteral("Home or work (private) networks");
+        caption = QStringLiteral("Networks at home or work where you know and trust "
+                                 "the people and devices on the network");
+        activeCaption = QStringLiteral("Active home or work (private) networks:");
+    }
+
     auto *panel = new QFrame;
     panel->setObjectName("fwPanel");
+    panel->setFixedWidth(PanelWidth);
     panel->setStyleSheet(
-        QStringLiteral("#fwPanel { background: %1; border: 1px solid #DCDCDC; }")
-            .arg(QLatin1String(Aero::Palette::Surface)));
+        QStringLiteral("#fwPanel { background: %1; border: 1px solid %2; }")
+            .arg(QLatin1String(Aero::Palette::Surface), QLatin1String(PanelBorder)));
     auto *panelV = new QVBoxLayout(panel);
     panelV->setContentsMargins(0, 0, 0, 0);
     panelV->setSpacing(0);
 
-    // Header strip: green accent bar, shield icon, title, conn-state, chevron.
-    // The header is clickable and toggles the body below, like the Windows
-    // firewall network sections
+    // Header strip: accent bar, shield, title, connection and chevron. All of
+    // it is clickable and toggles the body below
     auto *header = new ClickableWidget;
     header->setStyleSheet("background: transparent;");
     header->setCursor(Qt::PointingHandCursor);
+    header->setFixedHeight(HeaderHeight);
     auto *headerH = new QHBoxLayout(header);
-    headerH->setContentsMargins(0, 0, 8, 0);
+    headerH->setContentsMargins(0, 0, 2, 0);
     headerH->setSpacing(0);
 
+    // Green while the firewall protects the computer and red when it is off
     auto *accent = new QFrame;
-    accent->setFixedWidth(14);
-    accent->setMinimumHeight(34);
-    accent->setStyleSheet("background: #4E9A2A; border: none;");
+    accent->setFixedSize(AccentWidth, HeaderHeight);
+    QString accentTop = QStringLiteral("#167614");
+    QString accentBottom = QStringLiteral("#40B03C");
+    if (!info.enabled) {
+        accentTop = QStringLiteral("#9B0F0F");
+        accentBottom = QStringLiteral("#D93A32");
+    }
+    accent->setStyleSheet(
+        QStringLiteral("background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+                       " stop:0 %1, stop:1 %2); border: none;")
+            .arg(accentTop, accentBottom));
     headerH->addWidget(accent);
 
-    auto *shield = new QLabel;
-    shield->setFixedSize(20, 20);
-    shield->setPixmap(Aero::themeIcon({"security-high", "preferences-security-firewall",
-                                 "security-medium", "firewall-config"})
-                          .pixmap(16, 16));
-    shield->setStyleSheet("background: transparent;");
-    headerH->addSpacing(8);
-    headerH->addWidget(shield, 0, Qt::AlignVCenter);
+    headerH->addSpacing(5);
+    if (info.enabled)
+        headerH->addWidget(iconLabel({"security-high"}, 24), 0, Qt::AlignVCenter);
+    else
+        headerH->addWidget(iconLabel({"security-low"}, 24), 0, Qt::AlignVCenter);
 
     headerH->addSpacing(6);
-    headerH->addWidget(Aero::label(title, 11, "#1A5FB4"), 0, Qt::AlignVCenter);
+    headerH->addWidget(Aero::label(title, 12, Aero::Palette::HeadingText),
+                       0, Qt::AlignVCenter);
     headerH->addStretch(1);
 
-    headerH->addWidget(Aero::label(connState, 11, "#2D2D2D"), 0, Qt::AlignVCenter);
+    QString connection = QStringLiteral("Not Connected");
+    if (connected)
+        connection = QStringLiteral("Connected");
+    headerH->addWidget(Aero::label(connection, 12, Aero::Palette::HeadingText),
+                       0, Qt::AlignVCenter);
 
-    // The shared round Aero expander. The whole header strip is the click
-    // target, so the button itself lets clicks fall through to it
+    // The whole header strip takes the click, so the chevron lets it through
     auto *chevron = new Aero::ChevronButton;
-    // The whole header strip takes the click, so this lets it through
+    chevron->setGrey();
     chevron->setAttribute(Qt::WA_TransparentForMouseEvents);
-    chevron->setChecked(expanded);
-    headerH->addSpacing(8);
+    headerH->addSpacing(6);
     headerH->addWidget(chevron, 0, Qt::AlignVCenter);
-
-    header->setMinimumHeight(34);
     panelV->addWidget(header);
 
-    // Body: caption line + the status grid. Built regardless of the initial
-    // state so the header can toggle it on click; visibility is set at the end
-    auto *sep = Aero::hairline("#E2E2E2");
-    panelV->addWidget(sep);
-
-    // Body has no horizontal margin so the dividers below span the full panel
-    // width; the caption and grid carry their own left inset (kLeftInset) so
-    // their text lines up under the green banner rather than under the icon
-    const int kLeftInset = 8;
-    const int kRightInset = 16;
-
+    // Built even when collapsed, so a click only has to show it. It has no
+    // side margins, as the lines across it reach the panel's border
     auto *body = new QWidget;
     body->setStyleSheet("background: transparent;");
     auto *bodyV = new QVBoxLayout(body);
-    bodyV->setContentsMargins(0, 4, 0, 14);
+    bodyV->setContentsMargins(0, 0, 0, 7);
     bodyV->setSpacing(0);
 
-    auto *caption = Win7::wrappedLabel(
-        "Linux Firewall (ufw) applies one set of rules to every network. Unlike "
-        "Windows, Linux has no separate Home, Work, or Public network profiles.");
-    caption->setContentsMargins(kLeftInset, 0, kRightInset, 0);
-    bodyV->addWidget(caption);
-    bodyV->addSpacing(12);
-
-    // Divider between the caption and the status grid, as in the Windows panel
-    bodyV->addWidget(Aero::hairline("#E2E2E2"));
-    bodyV->addSpacing(14);
+    bodyV->addWidget(Aero::hairline(PanelBorder));
+    // One line has the height it has in Win7, and a longer one still fits
+    QLabel *captionLabel = Win7::wrappedLabel(caption);
+    captionLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    captionLabel->setContentsMargins(TextInset, 9, TextInset, 10);
+    bodyV->addWidget(captionLabel);
+    bodyV->addWidget(Aero::hairline(PanelBorder));
+    bodyV->addSpacing(11);
 
     auto *grid = new QGridLayout;
-    grid->setContentsMargins(kLeftInset, 0, kRightInset, 0);
-    grid->setHorizontalSpacing(55);
-    grid->setVerticalSpacing(12);
-    grid->setColumnMinimumWidth(0, 200);
+    grid->setContentsMargins(TextInset, 0, 0, 0);
+    grid->setHorizontalSpacing(0);
+    grid->setVerticalSpacing(8);
+    grid->setColumnMinimumWidth(0, ValueColumn - TextInset);
     grid->setColumnStretch(1, 1);
 
     int gridRow = 0;
+    QString state = QStringLiteral("Off");
+    if (info.enabled)
+        state = QStringLiteral("On");
     grid->addWidget(Win7::wrappedLabel(Branding::brand("Linux Firewall state:")),
                     gridRow, 0);
-    grid->addWidget(Win7::wrappedLabel(info.enabled ? "On" : "Off"), gridRow, 1);
+    grid->addWidget(Win7::wrappedLabel(state), gridRow, 1);
     ++gridRow;
 
     grid->addWidget(Win7::wrappedLabel("Incoming connections:"), gridRow, 0);
     grid->addWidget(Win7::wrappedLabel(incomingText(info.inputPolicy)), gridRow, 1);
     ++gridRow;
 
-    grid->addWidget(Win7::wrappedLabel("Active networks:"), gridRow, 0);
-    // Icon + network-name cell
-    {
+    grid->addWidget(Win7::wrappedLabel(activeCaption), gridRow, 0);
+    if (connected) {
+        // The network's icon, with its name a little lower as in Win7
         auto *cell = new QWidget;
         cell->setStyleSheet("background: transparent;");
         auto *row = new QHBoxLayout(cell);
         row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(6);
-        auto *icon = new QLabel;
-        icon->setFixedSize(16, 16);
-        icon->setPixmap(Aero::themeIcon({"network-workgroup", "network-type-public",
-                                   "preferences-system-network", "network-wired"})
-                            .pixmap(16, 16));
-        icon->setStyleSheet("background: transparent;");
-        row->addWidget(icon, 0, Qt::AlignVCenter);
-        QString network = QStringLiteral("None");
-        if (info.netConnected)
-            network = info.networkName;
-        row->addWidget(Win7::wrappedLabel(network), 0, Qt::AlignVCenter);
+        row->setSpacing(12);
+        QLabel *icon = nullptr;
+        if (location == Location::Private)
+            icon = iconLabel({"network-type-home", "network-workgroup"}, 16);
+        else
+            icon = iconLabel({"network-type-public", "network-workgroup"}, 16);
+        row->addWidget(icon, 0, Qt::AlignTop);
+        QLabel *name = Aero::label(info.networkName);
+        name->setContentsMargins(0, 4, 0, 4);
+        row->addWidget(name);
         row->addStretch(1);
-        grid->addWidget(cell, gridRow, 1, Qt::AlignLeft | Qt::AlignTop);
+        grid->addWidget(cell, gridRow, 1);
+    } else {
+        grid->addWidget(Win7::wrappedLabel("None"), gridRow, 1);
     }
     ++gridRow;
 
     grid->addWidget(Win7::wrappedLabel("Notification state:"), gridRow, 0);
     grid->addWidget(Win7::wrappedLabel(notifyText(info.logLevel)), gridRow, 1);
-    ++gridRow;
 
     bodyV->addLayout(grid);
     panelV->addWidget(body);
 
-    // Dropdown behaviour: clicking the header expands/collapses the body and
-    // flips the chevron, matching the Windows firewall network sections
-    auto applyState = [body, sep, chevron](bool open) {
-        sep->setVisible(open);
+    auto applyState = [body, chevron](bool open) {
         body->setVisible(open);
         chevron->setChecked(open);
     };
@@ -285,37 +310,39 @@ FirewallPage::FirewallPage(QScrollArea *sidebar, QWidget *parent)
     const FwInfo info = gatherInfo();
 
     // Windows 7 lays the content out at a fixed width and leaves the rest of
-    // the window blank on the right rather than stretching to fill it
+    // the window blank on the right. The 28 is the scaffold's own side margin
     auto *contentV = Win7::pageScaffold(this, sidebar, /*bottomMargin=*/20,
-                                        /*fixedWidth=*/700);
+                                        /*fixedWidth=*/PanelWidth + 2 * 28);
+    new Win7::CornerHelpIcon(contentV);
 
     contentV->addWidget(
         Win7::pageTitle(Branding::brand(
             "Help protect your computer with Linux Firewall")));
-    contentV->addSpacing(10);
+    contentV->addSpacing(12);
 
     contentV->addWidget(Win7::wrappedLabel(Branding::brand(
         "Linux Firewall can help prevent hackers or malicious software from "
         "gaining access to your computer through the Internet or a network.")));
-    contentV->addSpacing(10);
 
     auto addHelpLink = [&](const QString &text) {
-        contentV->addWidget(Win7::wrappedLabel(text, /*link=*/true), 0, Qt::AlignLeft);
-        contentV->addSpacing(4);
+        QLabel *link = taskLink(text);
+        // On one line. A wrapping label beside no other widget settles for
+        // less width than its text needs, which cut the end of it off
+        link->setWordWrap(false);
+        contentV->addSpacing(6);
+        contentV->addWidget(link, 0, Qt::AlignLeft);
     };
     addHelpLink("How does a firewall help protect my computer?");
     addHelpLink("What are network locations?");
+    contentV->addSpacing(6);
 
-    contentV->addSpacing(12);
-
-    // The network panel. ufw has no per-network profiles (no Home/Work/Public
-    // split), so rather than mimic Windows' two location panels we show a
-    // single "All networks" section expanded to the live ufw state. It is
-    // "Connected" when a default route exists
-    QString connection = QStringLiteral("Not Connected");
-    if (info.netConnected)
-        connection = QStringLiteral("Connected");
-    contentV->addWidget(buildLocationPanel("All networks", connection,
+    // ufw has one set of rules for every network, so both panels show the same
+    // state. It doesn't sort networks into private and public ones either, and
+    // Windows treats a network it knows nothing about as public
+    contentV->addWidget(buildLocationPanel(Location::Private, /*connected=*/false,
+                                           /*expanded=*/false, info));
+    contentV->addSpacing(7);
+    contentV->addWidget(buildLocationPanel(Location::Public, info.netConnected,
                                            /*expanded=*/true, info));
 
     contentV->addStretch(1);

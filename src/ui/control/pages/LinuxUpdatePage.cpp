@@ -1,8 +1,11 @@
 #include "ui/control/pages/LinuxUpdatePage.h"
+#include "model/control/PageProcess.h"
 #include "MessageBoxes.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/Win7Ui.h"
 #include "data/control/Branding.h"
+#include "ui/control/dialogs/RestartReminder.h"
+#include "ui/control/pages/UpdateSettingsView.h"
 
 #include <QScrollArea>
 #include <QLabel>
@@ -25,6 +28,7 @@
 #include <QDateTime>
 #include <QLocale>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QDir>
 #include <QRegularExpression>
 #include "aero/palette.h"
@@ -40,6 +44,14 @@ QString countOf(int count, const QString &noun)
     if (count == 1)
         return QString("1 %1").arg(noun);
     return QString("%1 %2s").arg(count).arg(noun);
+}
+
+// "1.5 MB" or "300 KB"
+QString sizeText(double kib)
+{
+    if (kib >= 1024.0)
+        return QString("%1 MB").arg(kib / 1024.0, 0, 'f', 1);
+    return QString("%1 KB").arg(qRound(kib));
 }
 
 // "1 important update is available" or "3 important updates are available"
@@ -58,7 +70,7 @@ QList<SidebarLink> LinuxUpdatePage::sidebarLinks()
     // page's own refresh rather than navigating away), so it carries no target
     return {
         Nav::plain("Check for updates"),
-        Nav::plain("Change settings"),
+        Nav::to("Change settings", PageId::UpdateSettings),
         Nav::plain("View update history"),
         Nav::plain("Restore hidden updates"),
         Nav::plain("Updates: frequently asked questions"),
@@ -232,6 +244,13 @@ LinuxUpdatePage::LinuxUpdatePage(QScrollArea *sidebar, QWidget *parent)
     connect(m_installBtn, &QPushButton::clicked, this, &LinuxUpdatePage::installUpdates);
     btnRow->addWidget(m_installBtn);
 
+    m_restartBtn = new QPushButton("Restart now");
+    m_restartBtn->setStyleSheet(
+        "QPushButton { padding-left: 12px; padding-right: 12px; }");
+    connect(m_restartBtn, &QPushButton::clicked, this, []() { restartComputer(); });
+    m_restartBtn->hide();
+    btnRow->addWidget(m_restartBtn);
+
     m_rightWidget->hide();
     textCol->addWidget(m_rightWidget);
 
@@ -294,7 +313,7 @@ LinuxUpdatePage::LinuxUpdatePage(QScrollArea *sidebar, QWidget *parent)
     contentV->addWidget(fossBox);
     contentV->addStretch(1);
 
-    statusRoot->addWidget(contentWrap, 1);
+    statusRoot->addWidget(Win7::contentScroll(contentWrap), 1);
     m_stack->addWidget(statusView);
 
     // Fade in
@@ -308,9 +327,31 @@ LinuxUpdatePage::LinuxUpdatePage(QScrollArea *sidebar, QWidget *parent)
     anim->setEasingCurve(QEasingCurve::OutCubic);
     QTimer::singleShot(0, this, [anim]() { anim->start(); });
 
+    // The backend does the checking and installing; the page only shows it
+    m_backend = UpdateBackend::create(this);
+
     loadState();
     updateInfoRows();
     setIdleState();
+
+    connect(m_backend, &UpdateBackend::checkFinished, this, &LinuxUpdatePage::onCheckFinished);
+    connect(m_backend, &UpdateBackend::checkFailed, this, &LinuxUpdatePage::onCheckFailed);
+    connect(m_backend, &UpdateBackend::installStarted, this, &LinuxUpdatePage::onInstallStarted);
+    connect(m_backend, &UpdateBackend::installProgress, this, &LinuxUpdatePage::onInstallProgress);
+    connect(m_backend, &UpdateBackend::installFinished, this, &LinuxUpdatePage::onInstallFinished);
+
+    // The size lookup asks yay when it's there
+    m_yayAvailable = !QStandardPaths::findExecutable(QStringLiteral("yay")).isEmpty();
+
+    // The page is rebuilt every time it opens, so the last check's updates come back from the backend
+    takeUpdates(m_backend->savedUpdates());
+    if (restartRequired())
+        setRestartRequiredState();
+    else if (!m_pkgs.isEmpty())
+        setUpdatesAvailableState();
+
+    // An install started earlier may still be running, even if the window was closed
+    m_backend->resumeInstall();
     // No auto-check, user must click "Check for updates" in the sidebar
 }
 
@@ -384,7 +425,36 @@ void LinuxUpdatePage::setNoUpdatesState()
     m_subLabel->setText("There are no available updates for your computer.");
 }
 
-void LinuxUpdatePage::setUpdatesAvailableState()
+
+void LinuxUpdatePage::setRestartRequiredState()
+{
+    applyStatusBorder("#D4A800");
+    resetStatusWidgets();
+    // The same yellow shield as "Install updates for your computer"
+    const QIcon icon =
+        Aero::themeIcon({"security-medium", "dialog-warning", "emblem-important"});
+    m_iconLabel->setPixmap(icon.pixmap(48, 48));
+    m_titleLabel->setText("Restart your computer to finish installing important updates");
+    m_subLabel->setText(QString("%1 can't update important files and services while the "
+                                "system is using them. Make sure to save your files "
+                                "before restarting.").arg(Branding::os()));
+    m_subLabel->setWordWrap(true);
+    m_installBtn->hide();
+    m_restartBtn->show();
+    m_rightWidget->show();
+}
+
+void LinuxUpdatePage::setCheckFailedState()
+{
+    applyStatusBorder("#CC3300");
+    resetStatusWidgets();
+    const QIcon icon = Aero::themeIcon({"dialog-error", "security-low"});
+    m_iconLabel->setPixmap(icon.pixmap(48, 48));
+    m_titleLabel->setText("Linux Update couldn't check for updates");
+    m_subLabel->setText("Check your internet connection and try again.");
+}
+
+void LinuxUpdatePage::setUpdatesAvailableState(bool keepSelection)
 {
     applyStatusBorder("#D4A800");
     resetStatusWidgets();
@@ -418,26 +488,24 @@ void LinuxUpdatePage::setUpdatesAvailableState()
         m_subLabel2->show();
     }
 
-    QStringList parts;
-    if (importantCount > 0)
-        parts << countOf(importantCount, "important update");
-    if (optionalCount > 0)
-        parts << countOf(optionalCount, "optional update");
-    m_selectedLabel->setText(parts.join(", ") + " selected");
     m_selectedLabel->show();
     m_subSep->show();
     m_rightWidget->show();
+    m_restartBtn->hide();
+    m_installBtn->show();
     m_installBtn->setEnabled(true);
 
     // Everything is selected by default; the select-updates page can narrow it
-    m_selectedAurPkgs.clear();
-    m_selectedPkgNames.clear();
-    for (const auto &p : m_pkgs) {
-        m_selectedPkgNames << p.name;
-        if (p.aur)
-            m_selectedAurPkgs << p.name;
+    if (!keepSelection) {
+        m_selectedAurPkgs.clear();
+        m_selectedPkgNames.clear();
+        for (const auto &p : m_pkgs) {
+            m_selectedPkgNames << p.name;
+            if (p.aur)
+                m_selectedAurPkgs << p.name;
+        }
     }
-    m_selectedCount = m_pkgs.size();
+    showSelection();
 
     fetchPackageSizes();
 }
@@ -455,13 +523,6 @@ void LinuxUpdatePage::setDownloadingState()
                             .arg(countOf(m_selectedCount, "update")));
     m_progressBar->setRange(0, 0);
     m_progressBar->show();
-}
-
-void LinuxUpdatePage::setInstallingPhaseState()
-{
-    m_titleLabel->setText("Installing updates...");
-    m_subLabel->setText("Installing updates...");
-    m_progressBar->setRange(0, 0);
 }
 
 void LinuxUpdatePage::setDoneState(bool ok)
@@ -542,13 +603,23 @@ void LinuxUpdatePage::loadState()
     m_everInstalled = settings.value("everInstalled", false).toBool();
     m_lastInstallOk = settings.value("lastInstallOk", false).toBool();
     settings.endGroup();
+
+    // The saved time only knows about installs this page followed, failed ones
+    // too. Anything installed after that, at night for example, counts instead
+    const QDateTime installed = m_backend->lastUpdateInstalled();
+    if (installed.isValid() && (!m_lastInstall.isValid() || installed > m_lastInstall)) {
+        m_lastInstall = installed;
+        m_everInstalled = true;
+        m_lastInstallOk = true;
+    }
 }
 
 void LinuxUpdatePage::saveState()
 {
     QSettings settings;
     settings.beginGroup("LinuxUpdate");
-    settings.setValue("lastCheck",     m_lastCheck);
+    // The back-end saves lastCheck itself, so an open page can't put an older
+    // time back after a check in the background
     settings.setValue("lastInstall",   m_lastInstall);
     settings.setValue("everInstalled", m_everInstalled);
     settings.setValue("lastInstallOk", m_lastInstallOk);
@@ -581,6 +652,23 @@ void LinuxUpdatePage::showStatusView()
 {
     if (m_stack)
         m_stack->setCurrentIndex(0);
+}
+
+void LinuxUpdatePage::showSettingsView()
+{
+    // Built fresh each time, so it shows what is in effect right now
+    if (m_settingsView) {
+        m_stack->removeWidget(m_settingsView);
+        m_settingsView->deleteLater();
+        m_settingsView = nullptr;
+    }
+    auto *view = new UpdateSettingsView;
+    connect(view, &UpdateSettingsView::closed, this, &LinuxUpdatePage::settingsViewClosed);
+    // Taller than the other views, which would otherwise get its height too and
+    // scroll along with their sidebar
+    m_settingsView = Win7::contentScroll(view);
+    m_stack->addWidget(m_settingsView);
+    m_stack->setCurrentWidget(m_settingsView);
 }
 
 void LinuxUpdatePage::showSelectView()
@@ -917,8 +1005,12 @@ void LinuxUpdatePage::populateSelectTable()
         child->setText(1, m_pkgSizes.value(pkg.name, QStringLiteral("-")));
         child->setForeground(1, QColor("#555555"));
         child->setData(0, Qt::UserRole, pkg.name);
-        child->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled
-                        | Qt::ItemIsSelectable);
+        // Important updates come as one set, so only the group checkbox changes them.
+        // Optional (AUR) updates can still be picked one by one
+        Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+        if (pkg.aur)
+            flags |= Qt::ItemIsUserCheckable;
+        child->setFlags(flags);
         child->setCheckState(0, m_selChecked.contains(pkg.name)
                              ? Qt::Checked : Qt::Unchecked);
     }
@@ -956,54 +1048,43 @@ void LinuxUpdatePage::updateSelectCount()
 
 void LinuxUpdatePage::applySelection()
 {
-    int importantSelected = 0;
-    int optionalSelected = 0;
     m_selectedAurPkgs.clear();
     m_selectedPkgNames.clear();
     for (const auto &p : m_selPkgs) {
         if (!m_selChecked.contains(p.name))
             continue;
         m_selectedPkgNames << p.name;
-        if (p.aur) {
-            ++optionalSelected;
+        if (p.aur)
             m_selectedAurPkgs << p.name;
-        } else {
-            ++importantSelected;
-        }
     }
-    m_selectedCount = importantSelected + optionalSelected;
+    showSelection();
+}
 
-    if (m_selectedCount > 0) {
-        QStringList parts;
-        if (importantSelected > 0)
-            parts << countOf(importantSelected, "important update");
-        if (optionalSelected > 0)
-            parts << countOf(optionalSelected, "optional update");
-        m_selectedLabel->setText(parts.join(", ") + " selected");
-        m_installBtn->setEnabled(true);
-    } else {
+// How many updates are selected, and how much there is to download for them
+void LinuxUpdatePage::showSelection()
+{
+    const int optionalSelected = m_selectedAurPkgs.size();
+    const int importantSelected = m_selectedPkgNames.size() - optionalSelected;
+    m_selectedCount = m_selectedPkgNames.size();
+    m_installBtn->setEnabled(m_selectedCount > 0);
+    if (m_selectedCount == 0) {
         m_selectedLabel->setText("No updates selected");
-        m_installBtn->setEnabled(false);
+        return;
     }
-}
 
-// Input validation//
-// Package names and versions are checked before they can reach a privileged
-// pacman/yay invocation, so a crafted "name old -> new" line can never smuggle
-// extra arguments into the command
+    QStringList parts;
+    if (importantSelected > 0)
+        parts << countOf(importantSelected, "important update");
+    if (optionalSelected > 0)
+        parts << countOf(optionalSelected, "optional update");
+    QString text = parts.join(", ") + " selected";
 
-// Arch Linux package names: [a-zA-Z0-9@._+-], must start with alphanumeric
-static bool isValidPackageName(const QString &name)
-{
-    static const QRegularExpression re(R"(^[a-zA-Z0-9][a-zA-Z0-9@._+\-]*$)");
-    return !name.isEmpty() && re.match(name).hasMatch();
-}
-
-// Arch version strings: epoch:pkgver-pkgrel, characters [a-zA-Z0-9.:_+-~]
-static bool isValidVersion(const QString &ver)
-{
-    static const QRegularExpression re(R"(^[a-zA-Z0-9.:_+\-~]+$)");
-    return !ver.isEmpty() && re.match(ver).hasMatch();
+    double totalKiB = 0.0;
+    for (const QString &name : std::as_const(m_selectedPkgNames))
+        totalKiB += m_pkgKiB.value(name);
+    if (totalKiB > 0)
+        text += ", " + sizeText(totalKiB);
+    m_selectedLabel->setText(text);
 }
 
 // Package size fetch
@@ -1022,21 +1103,12 @@ void LinuxUpdatePage::fetchPackageSizes()
     else
         sizeCmd = QString("pacman");
 
-    auto *proc = new QProcess(this);
+    QProcess *proc = createPageProcess();
     proc->setProcessChannelMode(QProcess::MergedChannels);
 
-    int importantCount = 0;
-    int optionalCount = 0;
-    for (const auto &p : m_pkgs) {
-        if (p.aur)
-            optionalCount++;
-        else
-            importantCount++;
-    }
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, proc, importantCount, optionalCount](int, QProcess::ExitStatus) {
+            this, [this, proc](int, QProcess::ExitStatus) {
         const QString out = QString::fromUtf8(proc->readAll());
-        proc->deleteLater();
 
         // Parse each package block to capture per-package download sizes and a
         // running total. Blocks are separated by a blank line in pacman -Si
@@ -1053,413 +1125,144 @@ void LinuxUpdatePage::fetchPackageSizes()
             // KiB
             return value;
         };
-        auto human = [](double kib) {
-            if (kib >= 1024.0)
-                return QString("%1 MB").arg(kib / 1024.0, 0, 'f', 1);
-            return QString("%1 KB").arg(qRound(kib));
-        };
-
-        double totalKiB = 0.0;
         const QStringList blocks = out.split("\n\n", Qt::SkipEmptyParts);
         for (const QString &block : blocks) {
             auto sz = sizeRe.match(block);
             if (!sz.hasMatch())
                 continue;
             const double kib = toKiB(sz.captured(1).toDouble(), sz.captured(2));
-            totalKiB += kib;
             auto nm = nameRe.match(block);
-            if (nm.hasMatch())
-                m_pkgSizes.insert(nm.captured(1), human(kib));
+            if (nm.hasMatch()) {
+                m_pkgKiB.insert(nm.captured(1), kib);
+                m_pkgSizes.insert(nm.captured(1), sizeText(kib));
+            }
         }
 
         // If the select view is open, refresh it so the Size column fills in
         if (m_selTree && m_stack && m_stack->currentWidget() == m_selectView)
             populateSelectTable();
 
-        QString sizeStr;
-        if (totalKiB > 0)
-            sizeStr = ", " + human(totalKiB);
-
-        QStringList parts;
-        if (importantCount > 0)
-            parts << countOf(importantCount, "important update");
-        if (optionalCount > 0)
-            parts << countOf(optionalCount, "optional update");
-        m_selectedLabel->setText(parts.join(", ") + " selected" + sizeStr);
+        // An install that has started meanwhile hides the label
+        showSelection();
     });
 
     proc->start(sizeCmd, args);
 }
 
-// Check for updates process
-void LinuxUpdatePage::parseUpdateList(const QByteArray &data, bool aur)
-{
-    static const QRegularExpression lineRe(R"(^(\S+)\s+(\S+)\s+->\s+(\S+)\s*$)");
-
-    for (const QString &line : QString::fromUtf8(data).split('\n')) {
-        auto match = lineRe.match(line.trimmed());
-        if (!match.hasMatch())
-            continue;
-
-        const QString name   = match.captured(1);
-        const QString oldVer = match.captured(2);
-        const QString newVer = match.captured(3);
-
-        // Validate all three fields before they can reach a privileged operation
-        const bool valid = isValidPackageName(name)
-            && isValidVersion(oldVer)
-            && isValidVersion(newVer);
-        if (!valid)
-            continue;
-
-        m_pkgs.append({ name, oldVer, newVer, aur });
-    }
-}
-
 void LinuxUpdatePage::checkForUpdates()
 {
-    if (m_proc) {
-        m_proc->kill();
-        m_proc->deleteLater();
-        m_proc = nullptr;
-    }
+    // The install works from the list that a check replaces
+    if (m_backend->isInstalling())
+        return;
     m_pkgs.clear();
     setCheckingState();
-
-    m_proc = new QProcess(this);
-    m_proc->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
-        if (err == QProcess::FailedToStart) {
-            m_proc->deleteLater();
-            m_proc = nullptr;
-            runFallbackCheck();
-        }
-    });
-    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, &LinuxUpdatePage::onCheckFinished);
-
-    m_proc->start("checkupdates", {});
+    m_backend->checkForUpdates();
 }
 
-void LinuxUpdatePage::runFallbackCheck()
+void LinuxUpdatePage::onCheckFinished(const QList<UpdateInfo> &updates)
 {
-    // checkupdates is unavailable, so we must sync the DB ourselves.
-    // pacman -Sy writes to /var/lib/pacman, needs root via pkexec
-    m_proc = new QProcess(this);
-    m_proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this](int exitCode, QProcess::ExitStatus) {
-        const QString errOut =
-            QString::fromUtf8(m_proc->readAllStandardError()).trimmed();
-        m_proc->deleteLater();
-        m_proc = nullptr;
-
-        if (exitCode != 0) {
-            m_lastCheck = QDateTime::currentDateTime();
-            updateInfoRows();
-            setNoUpdatesState();
-            if (!errOut.isEmpty())
-                MessageBoxes::showError(this, "Update check failed",
-                    "Could not synchronize the package database.", errOut);
-            return;
-        }
-
-        // DB is now fresh, query upgradeable packages (no root needed)
-        m_proc = new QProcess(this);
-        m_proc->setProcessChannelMode(QProcess::MergedChannels);
-        connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                this, [this](int, QProcess::ExitStatus) {
-            m_lastCheck = QDateTime::currentDateTime();
-            parseUpdateList(m_proc->readAll(), false);
-            m_proc->deleteLater();
-            m_proc = nullptr;
-            updateInfoRows();
-            runYayCheck();
-        });
-        m_proc->start("pacman", {"-Qu"});
-    });
-    m_proc->start("pkexec", {"pacman", "-Sy"});
-}
-
-void LinuxUpdatePage::runYayCheck()
-{
-    m_proc = new QProcess(this);
-    m_proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart)
-            return;
-        m_yayAvailable = false;
-        m_proc->deleteLater();
-        m_proc = nullptr;
-        finishCheck();
-    });
-    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this](int exitCode, QProcess::ExitStatus) {
-        m_yayAvailable = true;
-        QByteArray out = m_proc->readAll();
-        m_proc->deleteLater();
-        m_proc = nullptr;
-        if (exitCode == 0)
-            parseUpdateList(out, true);
-        finishCheck();
-    });
-    m_proc->start("yay", {"-Qua"});
-}
-
-void LinuxUpdatePage::finishCheck()
-{
-    if (m_pkgs.isEmpty())
-        setNoUpdatesState();
-    else
-        setUpdatesAvailableState();
-}
-
-void LinuxUpdatePage::onCheckFinished(int exitCode, QProcess::ExitStatus)
-{
-    if (!m_proc)
-        return;
-
     m_lastCheck = QDateTime::currentDateTime();
-    QByteArray out = m_proc->readAll();
-    m_proc->deleteLater();
-    m_proc = nullptr;
-
-    // checkupdates exits with 2 when up to date, 0 when updates were found and
-    // 1 on an error, and anything printed with a 2 is not a list
-    if (exitCode == 2)
-        out.clear();
-    parseUpdateList(out, false);
-
     updateInfoRows();
-    runYayCheck();
+
+    takeUpdates(updates);
+
+    if (!m_pkgs.isEmpty())
+        setUpdatesAvailableState();
+    else if (restartRequired())
+        setRestartRequiredState();
+    else
+        setNoUpdatesState();
+}
+
+void LinuxUpdatePage::takeUpdates(const QList<UpdateInfo> &updates)
+{
+    // The page keeps its own PkgInfo for now, so each update is copied over
+    m_pkgs.clear();
+    for (const UpdateInfo &info : updates)
+        m_pkgs.append({ info.name, info.oldVersion, info.newVersion, info.optional });
+}
+
+void LinuxUpdatePage::onCheckFailed(const QString &details)
+{
+    setCheckFailedState();
+    MessageBoxes::showError(this, "Update check failed",
+        "Linux Update couldn't check for updates.", details);
 }
 
 // Install process
 void LinuxUpdatePage::installUpdates()
 {
-    if (m_proc) {
-        m_proc->kill();
-        m_proc->deleteLater();
-        m_proc = nullptr;
-    }
-
-    m_installBuf.clear();
-    m_inInstallPhase = false;
-    m_seenInstalledPkgs.clear();
-    m_seenDownloadedPkgs.clear();
-    m_installProgressCount = 0;
-    m_downloadProgressCount = 0;
-
-    // Split the current selection into repository (pacman) packages and AUR
-    // packages. Only the repo packages go to pacman here; the selected AUR
-    // packages are handled afterwards by startYayInstall()
-    QStringList repoPkgs;
-    int totalRepo = 0;
+    // Repository updates are all or nothing, so one ticked important update means all of them
+    bool important = false;
     for (const auto &p : m_pkgs) {
-        if (p.aur)
-            continue;
-        ++totalRepo;
-        if (m_selectedPkgNames.contains(p.name))
-            repoPkgs << p.name;
+        if (!p.aur && m_selectedPkgNames.contains(p.name))
+            important = true;
     }
 
-    // Nothing from the repos is selected: skip pacman and go straight to the
-    // AUR step if any AUR packages were chosen, otherwise there is nothing to do
-    if (repoPkgs.isEmpty()) {
-        if (!m_selectedAurPkgs.isEmpty() && m_yayAvailable) {
-            setDownloadingState();
-            startYayInstall();
-        } else {
-            setDoneState(true);
-        }
-        return;
-    }
+    m_backend->installUpdates(important, m_selectedAurPkgs);
+}
 
+void LinuxUpdatePage::onInstallStarted()
+{
     setDownloadingState();
-
-    m_proc = new QProcess(this);
-    m_proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(m_proc, &QProcess::readyRead, this, &LinuxUpdatePage::onInstallReadyRead);
-    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, &LinuxUpdatePage::onInstallFinished);
-
-    // When every repository update is selected, do a normal full upgrade
-    // (-Syu) -- the safest path that avoids a partial upgrade. When only a
-    // subset is selected, target just those packages with -S; the leading -y
-    // refreshes the sync database so the latest versions are installed
-    QStringList pacArgs = { "pacman", "--color", "never" };
-    if (repoPkgs.size() == totalRepo) {
-        pacArgs << "-Syu" << "--noconfirm";
-    } else {
-        pacArgs << "-Sy" << "--noconfirm" << repoPkgs;
-    }
-    m_proc->start("pkexec", pacArgs);
 }
 
-void LinuxUpdatePage::onInstallReadyRead()
+void LinuxUpdatePage::onInstallProgress(UpdateBackend::Phase phase, int done, int total,
+                                        const QString &packageName)
 {
-    m_installBuf += QString::fromUtf8(m_proc->readAll());
-
-    // pacman draws colored, in-place output: ANSI color codes plus cursor-move
-    // sequences for the parallel-download list (ParallelDownloads). Strip those
-    // escapes so the (n/N) counters and package names match reliably; without
-    // this the progress text never advances
-    static const QRegularExpression ansiRe(R"(\x1B\[[0-9;?]*[ -/]*[@-~])");
-    QString clean = m_installBuf;
-    clean.remove(ansiRe);
-
-    if (!m_inInstallPhase &&
-        clean.contains(":: Processing package changes..."))
-    {
-        m_inInstallPhase = true;
-        setInstallingPhaseState();
-    }
-
-    if (m_inInstallPhase) {
-        const QString tail = clean.mid(
-            clean.indexOf(":: Processing package changes..."));
-
-        // Over a pipe pacman does not print the "(n/N)" progress-bar prefix --
-        // that is TTY-only. It prints the plain libalpm event messages instead,
-        // e.g. "upgrading vlc..." / "installing foo..." / "removing bar...", with
-        // no count. So match those and derive the count ourselves from how many
-        // of the selected packages have been reached
-        static const QRegularExpression reInst(
-            R"((?:installing|upgrading|reinstalling|removing|downgrading)\s+(\S+?)\.\.\.)");
-
-        QString lastPkg;
-        QRegularExpressionMatchIterator instIt = reInst.globalMatch(tail);
-        while (instIt.hasNext()) {
-            QRegularExpressionMatch match = instIt.next();
-            const QString pkg = match.captured(1);
-            lastPkg = pkg;
-            if (m_selectedPkgNames.contains(pkg) && !m_seenInstalledPkgs.contains(pkg)) {
-                m_seenInstalledPkgs.insert(pkg);
-                ++m_installProgressCount;
-            }
-        }
-        if (!lastPkg.isEmpty() && m_selectedCount > 0) {
-            const int cur = qBound(1, m_installProgressCount, m_selectedCount);
-            m_progressBar->setRange(0, m_selectedCount);
-            m_progressBar->setValue(cur);
-            // Subtitle: count on the first line, the package currently being
-            // installed on the second (m_subLabel2)
-            m_subLabel->setText(QString("Installing update %1 of %2...")
-                .arg(cur).arg(m_selectedCount));
-            m_subLabel2->setText(lastPkg.toHtmlEscaped());
-            m_subLabel2->show();
-        }
-        return;
-    }
-
-    const int retrIdx = clean.indexOf(":: Retrieving packages...");
-    if (retrIdx < 0)
+    // An install picked up after a restart doesn't know its total yet, so the bar keeps moving
+    if (total <= 0)
         return;
 
-    // With ParallelDownloads pacman redraws the download list in place, so there
-    // is no stable per-line "name size" format. Instead, count a selected
-    // package as downloading once its "name-<version>" filename first appears
-    // anywhere in the retrieving section. Sizes are not reported, so progress is
-    // expressed purely as the share of selected updates seen so far
-    const QString retrSection = clean.mid(retrIdx);
-    for (const QString &name : m_selectedPkgNames) {
-        if (m_seenDownloadedPkgs.contains(name))
-            continue;
-        // Require a digit right after "name-" so a package name that is a prefix
-        // of another (e.g. "gcc" vs "gcc-libs") does not get miscounted
-        const QString needle = name + QLatin1Char('-');
-        int idx = retrSection.indexOf(needle);
-        while (idx >= 0 &&
-               !(idx + needle.size() < retrSection.size() &&
-                 retrSection.at(idx + needle.size()).isDigit())) {
-            idx = retrSection.indexOf(needle, idx + 1);
-        }
-        if (idx >= 0) {
-            m_seenDownloadedPkgs.insert(name);
-            ++m_downloadProgressCount;
-        }
-    }
+    m_progressBar->setRange(0, total);
+    m_progressBar->setValue(done);
 
-    if (m_downloadProgressCount > 0 && m_selectedCount > 0) {
-        const int cur = qMin(m_downloadProgressCount, m_selectedCount);
-        const int pct = cur * 100 / m_selectedCount;
-        m_progressBar->setRange(0, m_selectedCount);
-        m_progressBar->setValue(cur);
+    if (phase == UpdateBackend::Phase::Downloading) {
+        const int percent = done * 100 / total;
+        m_titleLabel->setText("Downloading updates...");
         m_subLabel->setText(QString("Downloading %1 (%2% complete)")
-                                .arg(countOf(m_selectedCount, "update"))
-                                .arg(pct));
-    }
-}
-
-void LinuxUpdatePage::onInstallFinished(int exitCode, QProcess::ExitStatus)
-{
-    bool pacmanOk = (exitCode == 0);
-
-    QString errOut;
-    if (m_proc)
-        errOut = QString::fromUtf8(m_proc->readAllStandardError()).trimmed();
-
-    m_proc->deleteLater();
-    m_proc = nullptr;
-
-    if (pacmanOk && !m_selectedAurPkgs.isEmpty() && m_yayAvailable) {
-        startYayInstall();
+                                .arg(countOf(total, "update"))
+                                .arg(percent));
+        m_subLabel2->hide();
         return;
     }
 
-    m_lastInstall   = QDateTime::currentDateTime();
-    m_everInstalled = true;
-    m_lastInstallOk = pacmanOk;
-    updateInfoRows();
-    setDoneState(m_lastInstallOk);
-
-    if (!m_lastInstallOk && !errOut.isEmpty()) {
-        MessageBoxes::showError(this, "Update failed",
-            "pacman reported an error.", errOut);
+    const int current = qBound(1, done, total);
+    m_titleLabel->setText("Installing updates...");
+    m_subLabel->setText(QString("Installing update %1 of %2...").arg(current).arg(total));
+    if (!packageName.isEmpty()) {
+        m_subLabel2->setText(packageName.toHtmlEscaped());
+        m_subLabel2->show();
     }
 }
 
-void LinuxUpdatePage::startYayInstall()
+void LinuxUpdatePage::onInstallFinished(bool ok, bool cancelled, const QString &details)
 {
-    // Remove stale build caches so git sources are re-cloned fresh
-    const QString yayCache = QDir::homePath() + "/.cache/yay/";
-    for (const QString &pkg : m_selectedAurPkgs)
-        QDir(yayCache + pkg).removeRecursively();
-
-    m_installBuf.clear();
-    m_inInstallPhase = false;
-
-    m_proc = new QProcess(this);
-    m_proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(m_proc, &QProcess::readyRead, this, &LinuxUpdatePage::onInstallReadyRead);
-    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this](int exitCode, QProcess::ExitStatus) {
-        // Drain any remaining output not yet consumed by onInstallReadyRead
-        m_installBuf += QString::fromUtf8(m_proc->readAll());
-        m_lastInstall   = QDateTime::currentDateTime();
-        m_everInstalled = true;
-        m_lastInstallOk = (exitCode == 0);
-        m_proc->deleteLater();
-        m_proc = nullptr;
-        updateInfoRows();
-        setDoneState(m_lastInstallOk);
-        if (!m_lastInstallOk) {
-            // Show the tail of yay output so the user can diagnose the failure
-            const QString tail = m_installBuf.length() > 2000
-                ? "..." + m_installBuf.right(2000) : m_installBuf;
-            MessageBoxes::showError(this, "AUR update failed",
-                "yay reported an error.", tail);
-        }
-    });
-    QStringList yayArgs = {"--noconfirm", "--sudo", "pkexec", "--cleanafter"};
-    if (m_selectedAurPkgs.isEmpty()) {
-        yayArgs.prepend("-Sua");
-    } else {
-        yayArgs.prepend("-S");
-        yayArgs << m_selectedAurPkgs;
+    // Closing the password prompt isn't a failure, so the list comes back
+    // with the same updates selected
+    if (cancelled) {
+        setUpdatesAvailableState(/*keepSelection=*/true);
+        return;
     }
-    m_proc->start("yay", yayArgs);
+
+    m_lastInstall = QDateTime::currentDateTime();
+    m_everInstalled = true;
+    m_lastInstallOk = ok;
+    updateInfoRows();
+
+    // The backend took the installed updates off its list
+    takeUpdates(m_backend->savedUpdates());
+
+    // The pacman hook notes updates that only work after a restart
+    if (ok && restartRequired())
+        setRestartRequiredState();
+    else
+        setDoneState(ok);
+
+    if (!ok && !details.isEmpty()) {
+        MessageBoxes::showError(this, "Update failed",
+            "Some updates couldn't be installed.", details);
+    }
 }
 
 // Hover underline on link labels

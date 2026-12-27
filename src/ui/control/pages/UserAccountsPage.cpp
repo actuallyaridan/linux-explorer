@@ -94,7 +94,7 @@ QList<SidebarLink> UserAccountsPage::sidebarSeeAlso()
 {
     return {
         Nav::plain("Parental Controls"),
-        Nav::command("Credential Manager", kcm("kcm_kwallet5")),
+        Nav::plain("Credential Manager"),
     };
 }
 

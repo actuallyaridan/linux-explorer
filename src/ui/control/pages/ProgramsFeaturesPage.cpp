@@ -1,9 +1,12 @@
 #include "ui/control/pages/ProgramsFeaturesPage.h"
-#include "DetailsPane.h"
+#include "model/control/PageProcess.h"
 #include "MessageBoxes.h"
 #include "ui/control/IconHelper.h"
+#include "ui/control/ListTable.h"
+#include "ui/control/SummaryPane.h"
 #include "ui/control/Win7Ui.h"
 #include "aero/sounds.h"
+#include "aero/taskdialog.h"
 
 #include <QScrollArea>
 #include <QLabel>
@@ -19,6 +22,11 @@
 #include <QUrl>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QActionGroup>
+#include <QListView>
+#include <QMenu>
+#include <QSettings>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QHeaderView>
@@ -41,6 +49,8 @@
 namespace ControlPanel {
 
 namespace {
+
+const QString kViewKey = QStringLiteral("ControlPanel/Programs/view");
 
 // The details pane's icon for this page
 QIcon programsIcon()
@@ -72,25 +82,25 @@ static qint64 parseSize(const QString &text)
     return static_cast<qint64>(value * mult);
 }
 
-// Bytes to "5.63 MB" / "2.70 GB" / "812 KB", mirroring the column in the
-// reference screenshot (which lists everything in MB, totals in GB)
+// Bytes to "5.63 MB" / "10.1 MB" / "121 MB", three digits as on Win7, with the
+// decimal sign of the user's region
 static QString humanSize(qint64 bytes)
 {
-    const double kb = bytes / 1024.0;
-    if (kb < 1024.0)
-        return QString::number(kb, 'f', 0) + " KB";
-    const double mb = kb / 1024.0;
-    if (mb < 1024.0) {
-        // Fewer decimals as the number grows, so it stays about three digits
-        int decimals = 0;
-        if (mb < 10.0)
-            decimals = 2;
-        else if (mb < 100.0)
-            decimals = 1;
-        return QString::number(mb, 'f', decimals) + " MB";
+    double size = bytes / 1024.0;
+    if (size < 1024.0)
+        return QLocale().toString(size, 'f', 0) + " KB";
+    size /= 1024.0;
+    QString unit = QStringLiteral(" MB");
+    if (size >= 1024.0) {
+        size /= 1024.0;
+        unit = QStringLiteral(" GB");
     }
-    const double gb = mb / 1024.0;
-    return QString::number(gb, 'f', 2) + " GB";
+    int decimals = 0;
+    if (size < 10.0)
+        decimals = 2;
+    else if (size < 100.0)
+        decimals = 1;
+    return QLocale().toString(size, 'f', decimals) + unit;
 }
 
 // The Size column must sort by the real byte count (stored in SizeSortRole),
@@ -647,7 +657,7 @@ QList<SidebarLink> ProgramsFeaturesPage::sidebarLinks()
 {
     return {
         Nav::to("View installed updates", PageId::InstalledUpdates),
-        Nav::plain("Turn Linux features on or off"),
+        Nav::shielded(Nav::plain("Turn Linux features on or off")),
     };
 }
 
@@ -661,55 +671,183 @@ ProgramsFeaturesPage::ProgramsFeaturesPage(QScrollArea *sidebar, QWidget *parent
     : QWidget(parent)
 {
     auto *contentV = Win7::pageScaffold(this, sidebar, /*bottomMargin=*/0);
-    // The list frame (command bar + tree + status strip) is full-bleed, so the
-    // column itself carries no horizontal padding; only the header text below is
-    // indented, via its own inset sub-layout
-    contentV->setContentsMargins(0, 18, 0, 0);
+    // The list frame (command bar + list + details pane) reaches the edges, and
+    // only the text above it is set in
+    contentV->setContentsMargins(0, 0, 0, 0);
 
-    // Title + instruction (the only indented block)
-    auto *headerV = new QVBoxLayout;
-    headerV->setContentsMargins(28, 0, 28, 0);
-    headerV->setSpacing(0);
-    headerV->addWidget(Win7::pageTitle("Uninstall or change a program"));
-    headerV->addSpacing(8);
-    headerV->addWidget(Aero::label(
+    Win7::addListTitle(contentV, "Uninstall or change a program",
         "To uninstall a program, select it from the list and then click "
-        "Uninstall, Change, or Repair."));
-    contentV->addLayout(headerV);
-    contentV->addSpacing(12);
-    contentV->addWidget(Win7::hSeparator());
-
-    // "Organize" command bar
-    QHBoxLayout *toolH = nullptr;
-    auto *toolBar = Win7::commandBar(&toolH);
-    toolH->addWidget(new Aero::MenuButton("Organize"));
-    toolH->addStretch(1);
-    Win7::addCommandBarIcons(toolH);
-    contentV->addWidget(toolBar);
-
-    // Programs tree
-    m_tree = new QTreeWidget;
-    m_tree->setColumnCount(5);
-    m_tree->setHeaderLabels({ "Name", "Publisher", "Installed On", "Size", "Version" });
-    Win7::configureListTree(m_tree);
-    m_tree->setSortingEnabled(true);
-    for (int c = 0; c < 4; ++c)
-        m_tree->header()->setSectionResizeMode(c, QHeaderView::Interactive);
-    m_tree->setColumnWidth(0, 300);
-    m_tree->setColumnWidth(1, 150);
-    m_tree->setColumnWidth(2, 90);
-    m_tree->setColumnWidth(3, 70);
-    // Double-clicking a program opens the Uninstall/Reinstall dialog
-    connect(m_tree, &QTreeWidget::itemDoubleClicked,
-            this, &ProgramsFeaturesPage::onProgramActivated);
-    contentV->addWidget(m_tree, 1);
-
-    // Explorer's details pane, which Win7 also puts under this list, filled
-    // with the total size and program count once they are known
-    m_details = new DetailsPane;
+        "Uninstall, Change, or Repair.");
+    contentV->addWidget(buildCommandBar());
+    contentV->addWidget(buildList(), 1);
+    m_details = new SummaryPane;
     contentV->addWidget(m_details);
 
+    int view = QSettings().value(kViewKey, int(ViewMode::Details)).toInt();
+    if (view < int(ViewMode::ExtraLargeIcons) || view > int(ViewMode::Details))
+        view = int(ViewMode::Details);
+    setViewMode(ViewMode(view));
     startLoad();
+}
+
+QWidget *ProgramsFeaturesPage::buildCommandBar()
+{
+    QHBoxLayout *row = nullptr;
+    QFrame *bar = Win7::commandBar(&row);
+    new Win7::CommandBarRule(bar);
+
+    auto *organize = new Aero::MenuButton("Organize");
+    organize->setPopupMode(QToolButton::InstantPopup);
+    auto *organizeMenu = new QMenu(organize);
+    QAction *uninstall = organizeMenu->addAction("Uninstall", this,
+        &ProgramsFeaturesPage::uninstallSelected);
+    QAction *repair = organizeMenu->addAction("Repair", this,
+        &ProgramsFeaturesPage::repairSelected);
+    organizeMenu->addSeparator();
+    organizeMenu->addAction("Folder and search options", this,
+                            &ProgramsFeaturesPage::folderOptionsRequested);
+    organizeMenu->addSeparator();
+    organizeMenu->addAction("Close", this, [this]() { window()->close(); });
+    connect(organizeMenu, &QMenu::aboutToShow, this, [this, uninstall, repair]() {
+        const bool any = selectedProgram() != nullptr;
+        uninstall->setEnabled(any);
+        repair->setEnabled(any);
+    });
+    organize->setMenu(organizeMenu);
+    row->addWidget(organize);
+
+    // Only there while a program is selected
+    const auto addCommand = [this, row](const QString &text,
+                                        void (ProgramsFeaturesPage::*slot)()) {
+        auto *button = new Aero::MenuButton(text);
+        button->setShowArrow(false);
+        button->hide();
+        connect(button, &QToolButton::clicked, this, slot);
+        row->addWidget(button);
+        return button;
+    };
+    m_uninstallButton = addCommand("Uninstall", &ProgramsFeaturesPage::uninstallSelected);
+    m_repairButton = addCommand("Repair", &ProgramsFeaturesPage::repairSelected);
+    row->addStretch(1);
+
+    auto *viewMenu = new QMenu(bar);
+    auto *modes = new QActionGroup(viewMenu);
+    const std::pair<const char *, ViewMode> choices[] = {
+        { "Extra large icons", ViewMode::ExtraLargeIcons },
+        { "Large icons",       ViewMode::LargeIcons },
+        { "Medium icons",      ViewMode::MediumIcons },
+        { "Small icons",       ViewMode::SmallIcons },
+        { "Details",           ViewMode::Details },
+    };
+    for (const auto &[text, mode] : choices) {
+        QAction *action = viewMenu->addAction(text);
+        action->setCheckable(true);
+        action->setData(int(mode));
+        modes->addAction(action);
+        connect(action, &QAction::triggered, this, [this, mode]() {
+            QSettings().setValue(kViewKey, int(mode));
+            setViewMode(mode);
+        });
+    }
+    connect(viewMenu, &QMenu::aboutToShow, this, [modes]() {
+        const int current = QSettings().value(kViewKey, int(ViewMode::Details)).toInt();
+        for (QAction *action : modes->actions())
+            action->setChecked(action->data().toInt() == current);
+    });
+    m_viewButton = Win7::addViewButton(row, viewMenu, QIcon());
+    Win7::addHelpButton(row, this);
+    return bar;
+}
+
+QWidget *ProgramsFeaturesPage::buildList()
+{
+    m_tree = new ListTable::Tree<QTreeWidget>;
+    m_tree->setColumnCount(5);
+    m_tree->setHeaderLabels({ "Name", "Publisher", "Installed On", "Size", "Version" });
+    ListTable::setUp(m_tree);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    // Win7's
+    m_tree->setColumnWidth(0, 320);
+    m_tree->setColumnWidth(1, 192);
+    m_tree->setColumnWidth(2, 80);
+    m_tree->setColumnWidth(3, 80);
+    m_tree->setColumnWidth(4, 128);
+
+    // The same items and the same selection, as icons
+    m_icons = new QListView;
+    m_icons->setModel(m_tree->model());
+    m_icons->setSelectionModel(m_tree->selectionModel());
+    m_icons->setFrameShape(QFrame::NoFrame);
+    m_icons->setMovement(QListView::Static);
+    m_icons->setResizeMode(QListView::Adjust);
+    m_icons->setFlow(QListView::LeftToRight);
+    m_icons->setWrapping(true);
+    m_icons->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_icons->setPalette(m_tree->palette());
+    Aero::setPointSize(m_icons, 9);
+
+    connect(m_tree->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &ProgramsFeaturesPage::selectionChanged);
+    connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
+            [this](QTreeWidgetItem *item) { onProgramActivated(item); });
+    connect(m_icons, &QListView::doubleClicked, this,
+            [this]() { onProgramActivated(selectedProgram()); });
+    for (QAbstractItemView *view : { static_cast<QAbstractItemView *>(m_tree),
+                                     static_cast<QAbstractItemView *>(m_icons) }) {
+        view->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(view, &QWidget::customContextMenuRequested, this,
+                [this, view](const QPoint &position) {
+            if (!view->indexAt(position).isValid() || !selectedProgram())
+                return;
+            QMenu menu(this);
+            menu.addAction("Uninstall", this, &ProgramsFeaturesPage::uninstallSelected);
+            menu.addAction("Repair", this, &ProgramsFeaturesPage::repairSelected);
+            menu.exec(view->viewport()->mapToGlobal(position));
+        });
+    }
+
+    auto *lists = new QWidget;
+    auto *layout = new QVBoxLayout(lists);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(m_tree);
+    layout->addWidget(m_icons);
+    return lists;
+}
+
+void ProgramsFeaturesPage::setViewMode(ViewMode mode)
+{
+    const bool details = mode == ViewMode::Details;
+    m_tree->setVisible(details);
+    m_icons->setVisible(!details);
+    if (details) {
+        m_viewButton->setIcon(Aero::themeIcon({"view-list-tree", "view-list-details"}));
+        return;
+    }
+    m_viewButton->setIcon(Aero::themeIcon({"view-list-icons", "view-choose"}));
+
+    int size = 96;
+    if (mode == ViewMode::ExtraLargeIcons)
+        size = 256;
+    else if (mode == ViewMode::MediumIcons)
+        size = 48;
+    else if (mode == ViewMode::SmallIcons)
+        size = 16;
+    m_icons->setIconSize(QSize(size, size));
+    if (mode == ViewMode::SmallIcons) {
+        m_icons->setViewMode(QListView::ListMode);
+        m_icons->setWordWrap(false);
+        m_icons->setGridSize(QSize(230, 20));
+    } else {
+        m_icons->setViewMode(QListView::IconMode);
+        m_icons->setWordWrap(true);
+        m_icons->setGridSize(QSize(qMax(size, 74) + 22, size + 46));
+    }
+    // Changing the view mode turns these back to its own defaults
+    m_icons->setMovement(QListView::Static);
+    m_icons->setResizeMode(QListView::Adjust);
+    m_icons->setFlow(QListView::LeftToRight);
+    m_icons->setWrapping(true);
 }
 
 void ProgramsFeaturesPage::startLoad()
@@ -718,10 +856,10 @@ void ProgramsFeaturesPage::startLoad()
     // so run it on a worker thread and populate when it lands. The page is
     // already on screen with the "Searching..." placeholder by then. This is
     // also called to refresh the list after a package is uninstalled
+    m_loading = true;
     m_tree->clear();
     Win7::addTreePlaceholder(m_tree, "Searching for installed programs...");
-    m_details->showContent(programsIcon(), "Currently installed programs",
-                           "0 programs installed");
+    selectionChanged();
     m_tree->setCursor(Qt::BusyCursor);
 
     Win7::runAsync(this, &ProgramsFeaturesPage::gatherPrograms,
@@ -732,6 +870,7 @@ void ProgramsFeaturesPage::startLoad()
 
 void ProgramsFeaturesPage::populate(const QList<ProgramInfo> &programs)
 {
+    m_loading = false;
     m_tree->setCursor(Qt::ArrowCursor);
     // Drop the "Searching..." placeholder
     m_tree->clear();
@@ -762,6 +901,7 @@ void ProgramsFeaturesPage::populate(const QList<ProgramInfo> &programs)
         item->setText(2, p.installed.isValid()
                               ? p.installed.toString("yyyy-MM-dd") : QString());
         item->setText(3, humanSize(p.sizeBytes));
+        item->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
         item->setText(4, p.version);
         item->setData(3, SizeSortRole, static_cast<qlonglong>(p.sizeBytes));
         Win7::setItemPointSize(item);
@@ -769,16 +909,106 @@ void ProgramsFeaturesPage::populate(const QList<ProgramInfo> &programs)
     }
     m_tree->sortByColumn(0, Qt::AscendingOrder);
 
-    const QString primary = QString("Currently installed programs    Total size:  %1")
-                                .arg(humanSize(totalBytes));
-    QString count = QString("%1 programs installed").arg(programs.size());
-    if (programs.size() == 1)
+    m_totalSize = humanSize(totalBytes);
+    m_programCount = programs.size();
+    setFilter(m_filter);
+}
+
+void ProgramsFeaturesPage::setFilter(const QString &text)
+{
+    m_filter = text;
+    if (m_loading)
+        return;
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *item = m_tree->topLevelItem(i);
+        const bool match = item->text(0).contains(text.trimmed(), Qt::CaseInsensitive);
+        item->setHidden(!match);
+        m_icons->setRowHidden(i, !match);
+        // A program out of sight must not be the one Uninstall is about
+        if (!match)
+            item->setSelected(false);
+    }
+    selectionChanged();
+}
+
+// Selection
+QTreeWidgetItem *ProgramsFeaturesPage::selectedProgram() const
+{
+    const QModelIndexList indexes = m_tree->selectionModel()->selectedIndexes();
+    if (m_loading || indexes.isEmpty())
+        return nullptr;
+    return m_tree->topLevelItem(indexes.first().row());
+}
+
+void ProgramsFeaturesPage::selectionChanged()
+{
+    // Also called while the page is still being put together
+    if (!m_details)
+        return;
+
+    const QTreeWidgetItem *program = selectedProgram();
+    m_uninstallButton->setVisible(program);
+    m_repairButton->setVisible(program);
+
+    // Win7 names the publisher, beside the version
+    if (program) {
+        QString name = program->text(1);
+        if (name.isEmpty() || name == QLatin1String("Unknown"))
+            name = program->text(0);
+        m_details->showItem(program->icon(0), name,
+                            { { "Product version", program->text(4) } },
+                            { { "Size", program->text(3) },
+                              { "Installed on", program->text(2) } });
+        return;
+    }
+
+    QString count = QString("%1 programs installed").arg(m_programCount);
+    if (m_programCount == 1)
         count = QStringLiteral("1 program installed");
-    m_details->showContent(programsIcon(), primary, count);
+    QList<SummaryPane::Property> total;
+    if (!m_totalSize.isEmpty())
+        total << SummaryPane::Property{ "Total size", m_totalSize };
+    if (m_programCount == 0)
+        count.clear();
+    m_details->showItem(programsIcon(), "Currently installed programs", total,
+                        { { QString(), count } });
 }
 
 // Uninstall / Reinstall
-void ProgramsFeaturesPage::onProgramActivated(QTreeWidgetItem *item, int /*column*/)
+void ProgramsFeaturesPage::uninstallSelected()
+{
+    const QTreeWidgetItem *program = selectedProgram();
+    if (!program)
+        return;
+    // Kept, as the list can be loaded again while the question is open
+    const QString package = program->data(0, Qt::UserRole).toString();
+    const QString display = program->text(0);
+
+    Aero::TaskDialog dialog(this, "Programs and Features",
+                            style()->standardIcon(QStyle::SP_MessageBoxWarning));
+    dialog.addLine(Aero::label(
+        QString("Are you sure you want to uninstall %1?").arg(display)));
+    connect(dialog.addButton("Yes"), &QPushButton::clicked, &dialog, &QDialog::accept);
+    QPushButton *no = dialog.addButton("No");
+    connect(no, &QPushButton::clicked, &dialog, &QDialog::reject);
+    no->setDefault(true);
+    no->setFocus();
+    dialog.lockSize(400);
+    Aero::playSound(QStringLiteral("Windows Exclamation"));
+    if (dialog.exec() == QDialog::Accepted)
+        runPackageAction(package, display, /*reinstall=*/false);
+}
+
+void ProgramsFeaturesPage::repairSelected()
+{
+    const QTreeWidgetItem *program = selectedProgram();
+    if (program) {
+        runPackageAction(program->data(0, Qt::UserRole).toString(), program->text(0),
+                         /*reinstall=*/true);
+    }
+}
+
+void ProgramsFeaturesPage::onProgramActivated(QTreeWidgetItem *item)
 {
     if (!item)
         return;
@@ -916,13 +1146,12 @@ void ProgramsFeaturesPage::runPackageAction(const QString &pkg, const QString &d
     progress->setMinimumDuration(0);
     progress->setValue(0);
 
-    auto *proc = new QProcess(this);
+    QProcess *proc = createPageProcess();
     proc->setProcessChannelMode(QProcess::MergedChannels);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc, progress, reinstall, display, action, pastTense]
             (int code, QProcess::ExitStatus status) {
         const QString out = QString::fromUtf8(proc->readAll()).trimmed();
-        proc->deleteLater();
         progress->close();
         progress->deleteLater();
 
@@ -943,12 +1172,11 @@ void ProgramsFeaturesPage::runPackageAction(const QString &pkg, const QString &d
         }
     });
     connect(proc, &QProcess::errorOccurred, this,
-            [this, proc, progress](QProcess::ProcessError err) {
+            [this, progress](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart)
             return;
         progress->close();
         progress->deleteLater();
-        proc->deleteLater();
         MessageBoxes::showError(this, "Action failed",
             "Could not launch the package manager.");
     });

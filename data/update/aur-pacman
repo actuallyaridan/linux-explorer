@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Run as root through pkexec (org.linuxexplorer.update.aur) for yay, while
+# Linux Update installs AUR updates. Lets through only the pacman commands
+# yay uses for that:
+#   pacman -U ... -- <package files built in the user's own home>
+#   pacman -D ... --asexplicit|--asdeps -- <package names>
+#   pacman -S ... --asdeps -- <package names>     (repository dependencies,
+#                                                 maybe as repository/name)
+#   pacman -R -s -u ... -- <package names>        (removing what was only
+#                                                 needed to build, when
+#                                                 yay's removemake is on)
+# The action always asks for an administrator, as installing a package you
+# built yourself is as good as being root
+set -euo pipefail
+
+fail() {
+    echo "aur-pacman: $1" >&2
+    exit 2
+}
+
+[ "${1:-}" = pacman ] || fail "only pacman can be run"
+shift
+
+user_home="$(getent passwd "${PKEXEC_UID:-}" | cut -d: -f6)"
+[ -n "$user_home" ] || fail "can't tell who asked"
+# Without any symbolic links, as the package files are compared with it
+user_home="$(realpath -e -- "$user_home")" || fail "your home can't be found"
+
+operation=""
+options=()
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    case "$1" in
+        -U|-D|-S|-R)
+            [ -z "$operation" ] || fail "more than one operation"
+            operation="$1" ;;
+        -q|--noconfirm|--needed|--asdeps|--asexplicit|-s|--recursive|-u|--unneeded)
+            options+=("$1") ;;
+        --config)
+            [ "${2:-}" = /etc/pacman.conf ] || fail "only /etc/pacman.conf"
+            options+=("$1" "$2")
+            shift ;;
+        *)
+            fail "option not allowed: $1" ;;
+    esac
+    shift
+done
+[ "${1:-}" = "--" ] || fail "expected -- before the targets"
+shift
+[ $# -gt 0 ] || fail "no targets"
+[ -n "$operation" ] || fail "no operation"
+
+targets=()
+for target in "$@"; do
+    case "$operation" in
+        -U)
+            # A package file yay built, in the user's own home
+            real="$(realpath -e -- "$target")" || fail "missing file: $target"
+            [[ "$real" == "$user_home"/* ]] || fail "not in your home: $target"
+            [[ "$real" =~ \.pkg\.tar(\.[a-z0-9]+)?$ ]] || fail "not a package: $target"
+            [ -f "$real" ] || fail "not a file: $target"
+            # The path that was checked, not one that leads there
+            target="$real" ;;
+        -R)
+            # Only what was installed as a dependency, never something the
+            # user installed. pacman still refuses to remove anything else
+            # needs, as -d and -c aren't allowed
+            [[ "$target" =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ ]] || fail "bad package name: $target"
+            pacman -Qqd -- "$target" >/dev/null 2>&1 || fail "not installed as a dependency: $target" ;;
+        -S)
+            # yay names the repository too, as in extra/vulkan-headers
+            [[ "$target" =~ ^([a-zA-Z0-9_-]+/)?[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ ]] || fail "bad package name: $target" ;;
+        *)
+            [[ "$target" =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ ]] || fail "bad package name: $target" ;;
+    esac
+    targets+=("$target")
+done
+
+exec pacman "$operation" "${options[@]}" -- "${targets[@]}"

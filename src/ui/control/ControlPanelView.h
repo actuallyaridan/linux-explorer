@@ -5,6 +5,8 @@
 #include <QWidget>
 #include "ui/control/PageId.h"
 
+#include <functional>
+
 class QGraphicsOpacityEffect;
 class QLabel;
 class QScrollArea;
@@ -38,13 +40,21 @@ public:
     // page that does not exist, so the window passes them through this first
     static QString resolvePath(const QString &path);
 
-    // How one segment of a path is shown, the address bar's crumbs included,
+    // How the last part of a path is shown, the address bar's crumbs included,
     // with "Linux" read as "Windows" when the branding says so
-    static QString displayName(const QString &segment);
+    static QString displayName(const QString &path);
+
+    // Whether the page has a list for the window's search box to search, and
+    // the search itself, which narrows the list as the user types
+    bool canSearch() const;
+    void search(const QString &text);
 
     // The categories under the home page, in the order its sidebar lists them,
     // for the address bar's arrow menu
     static QStringList categories();
+
+    // Goes where a link does, which openTask() uses for the links on the pages
+    void openTarget(const LinkTarget &target);
 
 signals:
     // A link was clicked. Nothing changes until the window calls showPath
@@ -66,7 +76,7 @@ protected:
 
 private:
     // The shared chrome of a left-nav pane: a width-clipped scroll area, the
-    // grey navPane frame, and the text layout (already seeded with the
+    // SidebarPane background, and the text layout (already seeded with the
     // "Control Panel Home" link) that callers fill with their own entries
     struct Sidebar {
         QScrollArea *clip;
@@ -116,6 +126,16 @@ private:
     // Opacity effect on the current category sidebar's text wrap; used to fade
     // out the text before navigating to a subcategory
     QGraphicsOpacityEffect *m_sidebarTextEffect = nullptr;
+
+    // Searches the page that is showing, when it has a list, and what is in the
+    // search box
+    std::function<void(const QString &)> m_searchPage;
+    QString m_searchText;
+
+    // What the pages with a list have in common: the search and the way to
+    // Folder Options
+    template <typename Page>
+    void connectListPage(Page *page);
 
     // Active Linux Update page and its "Check for updates" sidebar label
     LinuxUpdatePage *m_updatePage         = nullptr;
