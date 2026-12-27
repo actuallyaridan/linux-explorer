@@ -10,6 +10,11 @@
 </div>
 <br>
 
+| | |
+|:-------------------------:|:-------------------------:|
+| <img src="./screenshots/computer.png" alt="The Computer folder, showing three hard disk drives with bars for how full they are."> | <img src="./screenshots/controlpanel.png" alt="The Control Panel's home page, showing its eight categories."> |
+| <img src="./screenshots/system.png" alt="The Control Panel's System page, showing Windows 7 Ultimate, the Windows Experience Index and information about the computer."> | <img src="./screenshots/personalization.png" alt="The Control Panel's Personalization page, showing the Windows 7 themes."> |
+
 ## Installing
 
 On Arch or CachyOS it's on the AUR:
