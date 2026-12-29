@@ -34,7 +34,7 @@ inline constexpr auto SidebarText = "#151C55";
 
 // Painted glyphs
 inline constexpr auto ArrowFill = "#3C3C3C";
-inline constexpr auto CrumbArrow = "#666666";
+inline constexpr auto CrumbArrow = "#000000";
 
 // The glass button
 inline constexpr auto GlassBorder = "#C0CEDA";

@@ -28,6 +28,8 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 namespace {
 
 // How long the expander arrows take to fade in or out, in milliseconds
@@ -118,10 +120,12 @@ QTreeWidgetItem *makeSpacer()
 
 // The places model files these alongside the desktop and downloads with no flag
 // to tell them apart, so Win7's libraries split is matched by path
-bool isLibraryPlace(const QUrl &url)
+//
+// Gives the library's place in Win7's own order, or -1 for anything else
+int libraryPosition(const QUrl &url)
 {
     if (!url.isLocalFile())
-        return false;
+        return -1;
 
     static const QStandardPaths::StandardLocation locations[] = {
         QStandardPaths::DocumentsLocation,
@@ -131,12 +135,14 @@ bool isLibraryPlace(const QUrl &url)
     };
 
     const QString path = QDir::cleanPath(url.toLocalFile());
+    int position = 0;
     for (const auto location : locations) {
         const QString dir = QStandardPaths::writableLocation(location);
         if (!dir.isEmpty() && QDir::cleanPath(dir) == path)
-            return true;
+            return position;
+        ++position;
     }
-    return false;
+    return -1;
 }
 
 // On a worker thread, since a folder on an unresponsive mount can take seconds
@@ -677,7 +683,7 @@ void NavigationPane::rebuild()
             if (placeUrl.scheme() == QLatin1String("trash"))
                 continue;
 
-            if (isLibraryPlace(placeUrl))
+            if (libraryPosition(placeUrl) >= 0)
                 group = libraries;
             else
                 group = favorites;
@@ -743,6 +749,15 @@ void NavigationPane::rebuild()
         favorites->takeChild(favorites->indexOfChild(recentItem));
         favorites->insertChild(insert, recentItem);
     }
+
+    // KDE keeps its places in an order of its own, while Win7 always has
+    // Documents, Music, Pictures, Videos
+    QList<QTreeWidgetItem *> ordered = libraries->takeChildren();
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [this](QTreeWidgetItem *a, QTreeWidgetItem *b) {
+        return libraryPosition(urlForItem(a)) < libraryPosition(urlForItem(b));
+    });
+    libraries->addChildren(ordered);
 
     // Win7 opens with the groups expanded, and an empty heading would sit there
     // with an expander revealing nothing
@@ -907,15 +922,20 @@ void NavigationPane::showContextMenu(const QPoint &pos)
                 });
             }
 
-            menu.addSeparator();
-            QAction *up = menu.addAction(tr("Move up"));
-            up->setEnabled(placeRow > 0);
-            connect(up, &QAction::triggered, this,
-                    [this, placeRow] { m_places->movePlace(placeRow, placeRow - 1); });
-            QAction *down = menu.addAction(tr("Move down"));
-            down->setEnabled(placeRow < m_places->rowCount() - 1);
-            connect(down, &QAction::triggered, this,
-                    [this, placeRow] { m_places->movePlace(placeRow, placeRow + 2); });
+            // The libraries have a fixed order, so there is nowhere to move them
+            if (libraryPosition(url) < 0) {
+                menu.addSeparator();
+                QAction *up = menu.addAction(tr("Move up"));
+                up->setEnabled(placeRow > 0);
+                connect(up, &QAction::triggered, this, [this, placeRow] {
+                    m_places->movePlace(placeRow, placeRow - 1);
+                });
+                QAction *down = menu.addAction(tr("Move down"));
+                down->setEnabled(placeRow < m_places->rowCount() - 1);
+                connect(down, &QAction::triggered, this, [this, placeRow] {
+                    m_places->movePlace(placeRow, placeRow + 2);
+                });
+            }
             menu.addSeparator();
         } else if (url.isLocalFile()) {
             const QString name = item->text(0);

@@ -1,5 +1,5 @@
 #include "ui/control/pages/DevicesAndPrintersPage.h"
-#include "DetailsPane.h"
+#include "SummaryPane.h"
 #include "ui/control/dialogs/DevicePropertiesDialog.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/Commands.h"
@@ -27,6 +27,7 @@
 #include "Assets.h"
 #include "aero/artwork.h"
 #include "aero/buttons.h"
+#include "aero/listview.h"
 #include "aero/palette.h"
 #include "aero/text.h"
 
@@ -267,12 +268,13 @@ DevicesAndPrintersPage::DevicesAndPrintersPage(QWidget *parent)
     m_deviceGroup = addGroup(contentV);
     m_printerGroup = addGroup(contentV);
     contentV->addStretch(1);
+    Aero::deselectOnEmptyClick(content, { m_deviceGroup.list, m_printerGroup.list });
 
     scroll->setWidget(content);
     root->addWidget(scroll, 1);
 
     // Details pane: Explorer's, as Win7 puts under this folder too
-    m_details = new DetailsPane;
+    m_details = new SummaryPane;
     root->addWidget(m_details);
 
     // Selection in one list clears the other, so there is a single global
@@ -467,8 +469,11 @@ void DevicesAndPrintersPage::fillGroup(const Group &group, const QString &title,
 }
 
 void DevicesAndPrintersPage::onSelection(QListWidget *active, QListWidget *other) {
-    if (active->selectedItems().isEmpty())
+    // The other list has nothing selected either, only one of them ever does
+    if (active->selectedItems().isEmpty()) {
+        updateDetails(nullptr);
         return;
+    }
     // Clear the sibling list without recursing back into this slot
     QSignalBlocker block(other);
     other->clearSelection();
@@ -498,24 +503,23 @@ void DevicesAndPrintersPage::updateDetails(const ShellDevice *dev) {
             count = QStringLiteral("1 item");
         else if (total > 1)
             count = QString("%1 items").arg(total);
-        m_details->showContent(folderIcon(), count);
+        m_details->showCount(folderIcon(), count);
         return;
     }
 
-    // Win7 sets the properties side by side, which here means on one line
-    QString first;
+    SummaryPane::Property first;
     if (dev->isPrinter) {
-        first = "Status: " + dev->status;
+        first = { "Status", dev->status };
     } else {
         QString model;
         if (dev->model.isEmpty())
             model = dev->name;
         else
             model = dev->model;
-        first = "Model: " + model;
+        first = { "Model", model };
     }
-    const QString properties = first + "    Category: " + dev->category;
-    m_details->showContent(resolveIcon(dev->iconName), dev->name, properties);
+    m_details->showItem(resolveIcon(dev->iconName), dev->name, {},
+                        { first, { "Category", dev->category } });
 }
 
 void DevicesAndPrintersPage::launchAddPrinter() {

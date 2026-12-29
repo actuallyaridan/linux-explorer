@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SearchQuery.h"
+
 #include <QString>
 #include <QUrl>
 #include <QUrlQuery>
@@ -63,12 +65,20 @@ inline QUrl search(const QUrl &folder, const QString &term, bool contents = fals
     QUrl url;
     url.setScheme(QStringLiteral("filenamesearch"));
     QUrlQuery query;
-    query.addQueryItem(QStringLiteral("search"), term);
-    query.addQueryItem(QStringLiteral("url"), folder.url());
-    if (contents)
+    // Encoded first, or a % or # in it would be read as part of the address
+    const SearchQuery typed(term);
+    const auto encoded = [](const QString &text) {
+        return QString::fromLatin1(QUrl::toPercentEncoding(text));
+    };
+    query.addQueryItem(QStringLiteral("search"), encoded(typed.workerPattern()));
+    // What was typed, filters and all, which the worker takes no notice of
+    query.addQueryItem(QStringLiteral("typed"), encoded(term));
+    query.addQueryItem(QStringLiteral("url"), encoded(folder.url()));
+    // Without a word there is nothing to look for inside the files
+    if (contents && !typed.text().isEmpty())
         query.addQueryItem(QStringLiteral("checkContent"), QStringLiteral("yes"));
     // Echoed back as the listing's display name
-    query.addQueryItem(QStringLiteral("title"), term);
+    query.addQueryItem(QStringLiteral("title"), encoded(term));
     url.setQuery(query);
     return url;
 }
@@ -97,8 +107,12 @@ inline QString searchTerm(const QUrl &url)
 {
     if (!isSearch(url))
         return {};
-    return QUrlQuery(url).queryItemValue(QStringLiteral("search"),
-                                         QUrl::FullyDecoded);
+    const QUrlQuery query(url);
+    // Another program's search has only the one
+    if (query.hasQueryItem(QStringLiteral("typed")))
+        return query.queryItemValue(QStringLiteral("typed"), QUrl::FullyDecoded);
+    return query.queryItemValue(QStringLiteral("search"),
+                                QUrl::FullyDecoded);
 }
 
 } // namespace Locations

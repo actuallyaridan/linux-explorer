@@ -15,13 +15,14 @@ class QStackedWidget;
 class QToolButton;
 class QTreeView;
 
+class SummaryPane;
+
 namespace ControlPanel {
 
 class FontItemDelegate;
 class FontListView;
 class FontModel;
 class FontSortModel;
-class SummaryPane;
 
 // Win7's Fonts folder: every installed font as a sheet of paper with its own
 // letters on it. A font with several styles is a stack that opens like a

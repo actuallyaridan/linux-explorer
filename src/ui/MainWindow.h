@@ -3,7 +3,6 @@
 #include "OptionsDialog.h"
 #include "Settings.h"
 
-#include <QHash>
 #include <QList>
 #include <QMainWindow>
 #include <QPointer>
@@ -14,6 +13,10 @@
 
 class ComputerModel;
 class ComputerView;
+namespace Aero {
+class CrumbButton;
+}
+
 class DetailsPane;
 class DirectoryModel;
 class FileView;
@@ -30,6 +33,7 @@ class QMenu;
 class QSplitter;
 class QStackedWidget;
 class QTimer;
+class QToolButton;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
@@ -46,7 +50,7 @@ class View;
 
 // The Explorer window
 //
-// The crumb trail is built by hand out of labels rather than with KDE's own
+// The crumb trail is built by hand rather than with KDE's own
 // navigator, whose rendering is not reachable from a stylesheet, and dropping
 // that means dropping its history too, hence the stack below
 class MainWindow : public QMainWindow {
@@ -58,11 +62,17 @@ public:
 
     // Reuses a window already showing the folder rather than duplicating it,
     // and without the caller's startup token it is raised but not focused
+    //
+    // A folder that does not exist gets a message box and no window, and null
+    // is returned
     static MainWindow *openWindow(const QUrl &folder,
                                   const QList<QUrl> &selection = {},
                                   const QString &startupId = QString());
 
     static int openWindowCount();
+
+    // Whether a message about a folder that does not exist is up, or about to be
+    static bool isReportingMissing();
 
     // A reveal request usually arrives while the folder is still being read
     void selectOnArrival(const QList<QUrl> &urls);
@@ -137,9 +147,9 @@ private:
     // Around the four stops, the pane, the address bar, the list and the search
     void cyclePanes(bool forward);
 
-    // The subfolders of the crumb to the arrow's left, and the leading icon's
-    // arrow lists the places instead
-    void showCrumbMenu(QLabel *arrow);
+    // The folders inside the crumb the arrow belongs to. The leading icon's
+    // arrow has no folder, and lists the places instead
+    void showCrumbMenu(Aero::CrumbButton *crumb, const QUrl &parent);
 
     // Prefers the folder's places entry, so the glyphs match the pane's
     QIcon locationIcon(const QUrl &url) const;
@@ -167,6 +177,15 @@ private:
     void goForward();
     void goUp();
     void refresh();
+
+    // Says so when a folder is not there, true meaning stay where you are
+    bool refuseMissing(const QUrl &url);
+
+    // Takes a location out of Back and Forward, for one that cannot be opened
+    void forgetLocation(const QUrl &url);
+
+    // Back to what the window showed before a location that failed to open
+    void leaveFailedLocation(const QUrl &failed);
 
     void pushHistory(const QUrl &url);
     void updateNavButtons();
@@ -251,8 +270,9 @@ private:
     QString openFolderAsAdministrator(const QUrl &folder);
 
     // The offer to retry as administrator where that could help, and a flat
-    // refusal where it could not, anything else going to the details pane
-    void reportListingFailure(int error, const QUrl &url);
+    // refusal where it could not, anything else getting KIO's own reason
+    void reportListingFailure(int error, const QString &message,
+                              const QUrl &folder);
 
     // For an elevated view, the plain path rather than the worker's location
     static QString displayPath(const QUrl &url);
@@ -265,6 +285,15 @@ private:
     // A navigation, the results being a real location with their own history
     // entry, so Back returns to the folder
     void startSearch();
+
+    // Goes to, opens or runs what was typed into the address bar
+    void openTyped(const QString &typed);
+
+    // Gives up on the folder being read and shows what has arrived
+    void stopLoading();
+
+    // Refresh turns into Stop while a folder is taking its time
+    void updateRefreshButton();
 
     void setViewMode(Settings::ViewMode mode);
 
@@ -342,6 +371,9 @@ private:
 
     // An unreadable directory also produces no rows, but is not empty
     bool m_lastLoadFailed = false;
+    // The folder was given up on partway, so an empty list proves nothing
+    bool m_loadStopped = false;
+    QToolButton *m_refreshButton = nullptr;
 
     NavigationPane *m_places = nullptr;
     QSplitter      *m_splitter = nullptr;
@@ -369,10 +401,6 @@ private:
     QPushButton *m_backBtn = nullptr;
     QPushButton *m_forwardBtn = nullptr;
 
-    // The crumb menu is given the arrow and has to look its folder up, where
-    // the crumb links carry their own destination in the handler
-    QHash<QObject *, QUrl> m_crumbArrows;
-
     // The command bar, and the buttons rebuilt on selection change
     QWidget     *m_commandBar = nullptr;
     QHBoxLayout *m_commandLayout = nullptr;
@@ -394,6 +422,9 @@ private:
     QAction *m_actRename = nullptr;
     QAction *m_actProperties = nullptr;
     QAction *m_actUndo = nullptr;
+    QAction *m_actRedo = nullptr;
+    // Escape, on only while a folder is taking its time
+    QAction *m_actStop = nullptr;
     QAction *m_actSelectAll = nullptr;
     QAction *m_actInvertSelection = nullptr;
     QAction *m_actRefresh = nullptr;
@@ -470,6 +501,9 @@ private:
 
     QList<QUrl> m_history;
     int         m_historyIndex = -1;
+
+    // The last location that opened properly, returned to when one does not
+    QUrl m_lastOpenedUrl;
 
     // Whether the window is laid out for the Control Panel, and what the user
     // had showing before it was, the panes being put back on the way out

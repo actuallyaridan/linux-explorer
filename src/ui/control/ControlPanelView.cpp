@@ -223,6 +223,50 @@ QString View::displayName(const QString &path)
     return Branding::brand(name);
 }
 
+// The name in the icon theme, empty when the page has none of its own
+static QString iconNameFor(const QString &path)
+{
+    // Not listed on any category page, or known by another icon up here than
+    // the one it has there
+    if (path == kPerformancePath)
+        return QStringLiteral("utilities-system-monitor");
+    if (path == kDevicesPrintersPath)
+        return QStringLiteral("printer");
+    if (path == kFontsPath)
+        return QStringLiteral("preferences-desktop-font");
+
+    if (!path.contains('/')) {
+        for (const CategoryItem &category : homeCategories()) {
+            if (category.title == path)
+                return category.iconName;
+        }
+        return QString();
+    }
+
+    const QList<DetailGroup> *groups = detailGroupsFor(path.section('/', 0, 0));
+    if (!groups)
+        return QString();
+    const QString page = path.section('/', 1);
+    for (const DetailGroup &group : *groups) {
+        if (group.title == page)
+            return group.iconName;
+    }
+    return QString();
+}
+
+QIcon View::iconFor(const QString &path)
+{
+    // Up through the parents, one font showing the icon of Fonts
+    QString page = path;
+    while (!page.isEmpty()) {
+        const QString name = iconNameFor(page);
+        if (!name.isEmpty())
+            return resolveIcon(name);
+        page = page.section('/', 0, -2);
+    }
+    return resolveIcon(QStringLiteral("preferences-system"));
+}
+
 bool View::canSearch() const
 {
     return bool(m_searchPage);

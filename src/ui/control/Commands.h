@@ -106,7 +106,10 @@ inline void launchDetached(QWidget *parent, const QStringList &cmd)
             QStringLiteral("Install it and try again."));
         return;
     }
-    QProcess::startDetached(cmd.first(), cmd.mid(1));
+    if (!QProcess::startDetached(cmd.first(), cmd.mid(1))) {
+        MessageBoxes::showError(parent, QStringLiteral("Control Panel"),
+            QStringLiteral("\"%1\" could not be started.").arg(cmd.first()));
+    }
 }
 
 // Win7's Remote settings, KDE's page for letting others use this computer from

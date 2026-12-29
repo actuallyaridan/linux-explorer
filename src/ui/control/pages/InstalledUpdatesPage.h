@@ -12,9 +12,10 @@ class QTreeWidget;
 class QLabel;
 
 
+class SummaryPane;
+
 namespace ControlPanel {
 
-class SummaryPane;
 
 // The "Installed Updates" detail page, a Linux-flavoured take on the Windows 7
 // "Programs and Features > Installed Updates" (Uninstall an update) screen

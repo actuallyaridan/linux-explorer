@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SearchQuery.h"
+
 #include <QList>
 #include <QModelIndexList>
 #include <QObject>
@@ -43,6 +45,10 @@ public:
     // changed underneath us
     void refresh();
 
+    // Gives up on a folder still being read, keeping what has arrived. No
+    // signal follows, neither finishing nor failing
+    void stop();
+
     void setShowHiddenFiles(bool show);
     bool showHiddenFiles() const;
 
@@ -65,7 +71,7 @@ public:
     void refreshDisplayNames();
 
     // Filters what is already listed, searching subfolders being a navigation
-    void setNameFilter(const QString &pattern);
+    void setSearch(const SearchQuery &query);
 
     // An invalid index yields a null item
     KFileItem itemForIndex(const QModelIndex &proxyIndex) const;

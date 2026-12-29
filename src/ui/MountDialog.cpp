@@ -82,6 +82,9 @@ MountDialog::MountDialog(KFilePlacesModel *places, QWidget *parent)
             m_status->setText(tr("The drive could not be mounted."));
         reloadDrives();
     });
+    // The window puts up the error itself, and this takes back "Unmounting..."
+    connect(m_places, &KFilePlacesModel::errorMessage, this,
+            &MountDialog::reloadDrives);
     connect(m_places, &QAbstractItemModel::dataChanged, this, &MountDialog::reloadDrives);
     connect(m_places, &QAbstractItemModel::rowsInserted, this, &MountDialog::reloadDrives);
     connect(m_places, &QAbstractItemModel::rowsRemoved, this, &MountDialog::reloadDrives);

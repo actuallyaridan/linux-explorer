@@ -206,6 +206,7 @@ void setUp(QTreeView *tree)
 {
     tree->setHeader(new Header(tree));
     Aero::configureListTree(tree);
+    Aero::deselectOnEmptyClick(tree);
     // This header draws itself, which a stylesheet would only get in the way of
     tree->header()->setStyleSheet(QString());
     tree->header()->setFixedHeight(HeaderHeight);

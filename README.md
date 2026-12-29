@@ -43,6 +43,14 @@ cmake --build build -j
 
 You'll also need libAeroQt. Build and install it from [libaero-qt](https://gitgud.io/atmk/libaero-qt) first.
 
+To run the automated tests:
+
+```bash
+cmake -B build -DEXPLORER_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
 ### Optional dependencies
 
 You don't need these, but some features won't work without them:
@@ -99,9 +107,24 @@ xdg-mime default linux-explorer.desktop inode/directory
 | <kbd>Ctrl</kbd>+<kbd>E</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>F3</kbd> | Jump to the search box |
 | <kbd>Backspace</kbd>, <kbd>Alt</kbd>+<kbd>Left</kbd> / <kbd>Alt</kbd>+<kbd>Up</kbd> | Back / up one folder |
 | <kbd>F2</kbd> / <kbd>F5</kbd> / <kbd>F11</kbd> | Rename / refresh / full screen |
+| <kbd>Esc</kbd> | Stop loading a slow folder |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
 | <kbd>F6</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | Move between panes |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd>..<kbd>8</kbd> | Change the view, or <kbd>Ctrl</kbd>+scroll |
 | <kbd>Alt</kbd>+<kbd>P</kbd> / <kbd>Alt</kbd>+<kbd>Enter</kbd> | Preview pane / properties |
+
+## Searching
+
+Besides words and wildcards like `*.txt`, the search box takes Windows 7's filters, and you can combine them:
+
+| Filter | Examples |
+|--------|----------|
+| `kind:` | `kind:picture`, `kind:music`, `kind:video`, `kind:document`, `kind:folder` |
+| `size:` | `size:>10MB`, `size:1MB..5MB`, `size:large` |
+| `datemodified:` | `datemodified:today`, `datemodified:last week`, `datemodified:>2026-01-31` |
+| `ext:` | `ext:pdf` |
+
+The address bar also takes `%userprofile%`, `shell:downloads` and the name of a program to run.
 
 ## Command line
 

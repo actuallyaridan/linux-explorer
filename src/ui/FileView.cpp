@@ -401,7 +401,7 @@ private:
     bool m_rowBased = true;
 };
 
-// Shared drag and drop plumbing
+// What the two views share, mostly the drag and drop plumbing
 //
 // The drop is overridden because Qt would otherwise hand it to the model, which
 // refuses, where it has to become a KIO job, and the drag is overridden because
@@ -416,6 +416,18 @@ public:
 
     // Spring loaded folders, where resting on one during a drag opens it
     std::function<void(const QModelIndex &)> onHoverOpen;
+
+    // Whether nobody can see this view, see FileView::setLoading()
+    std::function<bool()> isOutOfSight;
+
+    // Asking where an item is has every item laid out first, so a view out of
+    // sight says nowhere instead
+    QRect visualRect(const QModelIndex &index) const override
+    {
+        if (isOutOfSight && isOutOfSight())
+            return {};
+        return Base::visualRect(index);
+    }
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override
@@ -621,6 +633,13 @@ FileView::FileView(DirectoryModel *model, QWidget *parent)
             m_details->expandAll();
     }, Qt::QueuedConnection);
 
+    connect(m_model, &DirectoryModel::loadingStarted, this,
+            [this] { setLoading(true); });
+    connect(m_model, &DirectoryModel::loadingFinished, this,
+            [this] { setLoading(false); });
+    connect(m_model, &DirectoryModel::errorOccurred, this,
+            [this] { setLoading(false); });
+
     // One selection model for both views, so switching modes keeps it
     rebindSelection();
 
@@ -654,6 +673,9 @@ void FileView::buildDetailsView()
     Aero::setPointSize(m_details, 9);
     Aero::configureListTree(m_details);
 
+    tree->isOutOfSight = [this] {
+        return m_loading || m_stack->currentWidget() != m_details;
+    };
     tree->onDrop = [this](QDropEvent *event) {
         const QUrl destination = dropDestinationAt(m_details, event->position().toPoint());
         Q_EMIT dropped(event, destination);
@@ -720,6 +742,9 @@ void FileView::buildIconView()
     m_icons->setMovement(QListView::Static);
     Aero::setPointSize(m_icons, 9);
 
+    list->isOutOfSight = [this] {
+        return m_loading || m_stack->currentWidget() != m_icons;
+    };
     list->onDrop = [this](QDropEvent *event) {
         const QUrl destination = dropDestinationAt(m_icons, event->position().toPoint());
         Q_EMIT dropped(event, destination);
@@ -910,6 +935,22 @@ void FileView::setViewMode(Settings::ViewMode mode)
     Q_EMIT viewModeChanged(mode);
 }
 
+void FileView::applyPreviews()
+{
+    // Only the view on show generates previews
+    const bool details = (m_mode == Settings::ViewMode::Details);
+    m_detailsPreviews->setPreviewShown(details && !m_loading);
+    m_iconPreviews->setPreviewShown(!details && !m_loading);
+}
+
+void FileView::setLoading(bool loading)
+{
+    if (m_loading == loading)
+        return;
+    m_loading = loading;
+    applyPreviews();
+}
+
 void FileView::applyMode()
 {
     const int iconSize = Settings::iconSizeFor(m_mode);
@@ -924,9 +965,7 @@ void FileView::applyMode()
     else
         m_icons->setIconSize(QSize(iconSize, iconSize));
 
-    // Only the view on show generates previews
-    m_detailsPreviews->setPreviewShown(details);
-    m_iconPreviews->setPreviewShown(!details);
+    applyPreviews();
 
     if (details) {
         auto *delegate = static_cast<ItemDelegate *>(m_details->itemDelegate());

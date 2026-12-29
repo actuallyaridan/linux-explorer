@@ -1,7 +1,7 @@
 #include "ui/control/pages/InstalledUpdatesPage.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/ListTable.h"
-#include "ui/control/SummaryPane.h"
+#include "SummaryPane.h"
 #include "ui/control/Win7Ui.h"
 
 #include <QScrollArea>

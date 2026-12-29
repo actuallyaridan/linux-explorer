@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QIcon>
 #include <QHash>
 #include <QStringList>
 #include <QWidget>
@@ -43,6 +44,10 @@ public:
     // How the last part of a path is shown, the address bar's crumbs included,
     // with "Linux" read as "Windows" when the branding says so
     static QString displayName(const QString &path);
+
+    // The icon of what a path shows, for the address bar. A page inside another
+    // one without an icon of its own has its parent's
+    static QIcon iconFor(const QString &path);
 
     // Whether the page has a list for the window's search box to search, and
     // the search itself, which narrows the list as the user types

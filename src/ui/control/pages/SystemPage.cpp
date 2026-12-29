@@ -7,6 +7,7 @@
 #include "data/Settings.h"
 #include "ui/control/dialogs/ComputerNameDialog.h"
 #include "ui/control/dialogs/LinverConfigDialog.h"
+#include "model/ComputerInfo.h"
 #include "model/control/ComputerName.h"
 #include "model/control/WeiBenchmark.h"
 
@@ -29,8 +30,6 @@
 #include <QMessageAuthenticationCode>
 #include <QtEndian>
 #include <QHash>
-#include <QRegularExpression>
-#include <cmath>
 #include <utility>
 #include "aero/palette.h"
 
@@ -88,29 +87,6 @@ static QString vendorForId(const QString &id)
         { QStringLiteral("zorin"),      QStringLiteral("Zorin OS") },
     };
     return vendors.value(id);
-}
-
-// First matching field from /proc/cpuinfo (e.g. "model name")
-//
-// These /proc files report a size of 0, and QTextStream::readLine() treats a
-// zero-length file as immediately at-EOF, so we must slurp the whole thing
-// with readAll() (which reads until the device returns no more bytes) and split
-// it ourselves
-static QString cpuInfoField(const QString &key)
-{
-    QFile file(QStringLiteral("/proc/cpuinfo"));
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return QString();
-    const QString text = QString::fromUtf8(file.readAll());
-    const QList<QStringView> lines = QStringView(text).split(u'\n');
-    for (const QStringView &line : lines) {
-        const int colon = line.indexOf(u':');
-        if (colon < 0)
-            continue;
-        if (line.left(colon).trimmed() == key)
-            return line.mid(colon + 1).trimmed().toString();
-    }
-    return QString();
 }
 
 // A number like Win7's, "12345-678-9012345-67890", which stays the same for as
@@ -194,7 +170,7 @@ SystemPage::SysInfo SystemPage::gatherInfo()
     s.logoIcon = osReleaseField(QStringLiteral("LOGO"));
 
     // Processor
-    s.processor = cpuInfoField(QStringLiteral("model name"));
+    s.processor = ComputerInfo::processor();
     if (s.processor.isEmpty())
         s.processor = QStringLiteral("Unknown processor");
 
@@ -207,35 +183,16 @@ SystemPage::SysInfo SystemPage::gatherInfo()
         mhz = maxFreq.readAll().trimmed().toDouble() / 1000.0;
     }
     if (mhz <= 0.0)
-        mhz = cpuInfoField(QStringLiteral("cpu MHz")).toDouble();
+        mhz = ComputerInfo::processorField(QStringLiteral("cpu MHz")).toDouble();
     if (mhz > 0.0)
         s.clock = QStringLiteral("%1 GHz").arg(mhz / 1000.0, 0, 'f', 2);
 
     // Memory
-    QFile mem(QStringLiteral("/proc/meminfo"));
-    if (mem.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        // Slurp with readAll() for the same zero-size /proc reason as above
-        const QString text = QString::fromUtf8(mem.readAll());
-        const QList<QStringView> lines = QStringView(text).split(u'\n');
-        for (const QStringView &line : lines) {
-            if (line.startsWith(QLatin1String("MemTotal:"))) {
-                const double kb = line.toString()
-                                      .split(QRegularExpression("\\s+"))
-                                      .value(1).toDouble();
-                // MemTotal is what the kernel can use; the physically installed
-                // amount is a bit higher (firmware/kernel reserve some). Round
-                // the usable figure up to the next even GiB to recover the
-                // nominal installed capacity (e.g. 15.5 -> 16)
-                const double usableGiB = kb / 1024.0 / 1024.0;
-                int installedGiB = static_cast<int>(std::ceil(usableGiB));
-                if (installedGiB % 2)
-                    ++installedGiB;
-                s.memory = QStringLiteral("%1 GB (%2 GB usable)")
-                               .arg(installedGiB)
-                               .arg(usableGiB, 0, 'f', 1);
-                break;
-            }
-        }
+    const double usable = ComputerInfo::usableMemoryGiB();
+    if (usable > 0.0) {
+        s.memory = QStringLiteral("%1 GB (%2 GB usable)")
+                       .arg(ComputerInfo::installedMemoryGiB())
+                       .arg(usable, 0, 'f', 1);
     }
 
     // System type
@@ -511,7 +468,7 @@ SystemPage::SystemPage(QScrollArea *sidebar, QWidget *parent)
     addInfoRow(nameGrid, "Computer name:", valueLabel(info.hostName), RowHeight);
     addInfoRow(nameGrid, "Full computer name:", valueLabel(info.hostName), RowHeight);
     addInfoRow(nameGrid, "Computer description:", valueLabel(info.description), RowHeight);
-    addInfoRow(nameGrid, "Workgroup:", valueLabel("WORKGROUP"), RowHeight);
+    addInfoRow(nameGrid, "Workgroup:", valueLabel(ComputerInfo::workgroup()), RowHeight);
 
     // On the first row, at the right edge
     auto *shield = new QLabel;

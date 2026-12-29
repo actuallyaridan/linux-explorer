@@ -404,6 +404,11 @@ void ComputerView::buildSections()
     addSection(layout, tr("Devices with Removable Storage"), true);
     layout->addStretch(1);
 
+    QList<QAbstractItemView *> views;
+    for (const Section &section : std::as_const(m_sections))
+        views.append(section.view);
+    Aero::deselectOnEmptyClick(content, views);
+
     m_scroll->setWidget(content);
     m_stack->addWidget(m_scroll);
 }
@@ -453,18 +458,16 @@ void ComputerView::addSection(QVBoxLayout *layout, const QString &title, bool re
     });
     connect(list, &QWidget::customContextMenuRequested, this, [this, list](const QPoint &pos) {
         const QModelIndex index = list->indexAt(pos);
-        if (index.isValid())
-            setSelectedUrl(urlAt(index));
+        setSelectedUrl(urlAt(index));
         // The empty space past the last drive still gets the page's own menu
         Q_EMIT contextMenuRequested(urlAt(index), list->viewport()->mapToGlobal(pos));
     });
     connect(list->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this, list] {
+        // Nothing picked is the user deselecting, a view cleared because
+        // another took the highlight being ignored while they are synced
         const QModelIndexList picked = list->selectionModel()->selectedIndexes();
-        // An empty selection is this view being cleared as another takes the
-        // highlight rather than the user dropping it
-        if (!picked.isEmpty())
-            setSelectedUrl(urlAt(picked.first()));
+        setSelectedUrl(urlAt(picked.value(0)));
     });
     list->onLeaveEdge = [this, list](int direction) {
         return stepToNeighbour(list, direction);
@@ -482,6 +485,7 @@ void ComputerView::buildDetailsView()
     Aero::setPointSize(m_details, 9);
     Aero::configureListTree(m_details);
     m_details->setSelectionMode(QAbstractItemView::SingleSelection);
+    Aero::deselectOnEmptyClick(m_details);
 
     // Win7 gives every column a fixed width and leaves the rest of the row
     // empty rather than stranding the last column at the window edge
@@ -500,16 +504,14 @@ void ComputerView::buildDetailsView()
     });
     connect(m_details, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
         const QModelIndex index = m_details->indexAt(pos);
-        if (index.isValid())
-            setSelectedUrl(urlAt(index));
+        setSelectedUrl(urlAt(index));
         Q_EMIT contextMenuRequested(urlAt(index),
                                     m_details->viewport()->mapToGlobal(pos));
     });
     connect(m_details->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this] {
         const QModelIndexList picked = m_details->selectionModel()->selectedIndexes();
-        if (!picked.isEmpty())
-            setSelectedUrl(urlAt(picked.first()));
+        setSelectedUrl(urlAt(picked.value(0)));
     });
 
     m_stack->addWidget(m_details);

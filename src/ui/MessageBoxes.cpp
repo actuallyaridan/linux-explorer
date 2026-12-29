@@ -4,6 +4,7 @@
 #include "aero/sounds.h"
 #include "aero/taskdialog.h"
 #include "aero/text.h"
+#include "data/control/Branding.h"
 
 #include <QCoreApplication>
 #include <QLabel>
@@ -17,6 +18,38 @@ namespace {
 // The width Explorer's own error dialogs are locked to
 constexpr int kWidth = 360;
 
+// About what fits on one line at that width
+constexpr int kLongestWord = 40;
+
+// Text only wraps between words, so a long path ran out of the box. An
+// invisible space after each slash, and inside a very long name, gives it
+// somewhere to wrap
+QString wrappable(const QString &text)
+{
+    const QChar invisibleSpace(0x200B);
+    QString result;
+    int wordLength = 0;
+    for (const QChar character : text) {
+        // Never between the two halves of one character, such as an emoji
+        const bool wordTooLong = wordLength >= kLongestWord;
+        if (wordTooLong && !character.isLowSurrogate()) {
+            result += invisibleSpace;
+            wordLength = 0;
+        }
+
+        result += character;
+        ++wordLength;
+
+        if (character == QLatin1Char('/')) {
+            result += invisibleSpace;
+            wordLength = 0;
+        } else if (character.isSpace()) {
+            wordLength = 0;
+        }
+    }
+    return result;
+}
+
 void show(QWidget *parent, const QString &title, const QIcon &icon,
           const QString &sound, const QString &primary,
           const QString &secondary)
@@ -24,13 +57,13 @@ void show(QWidget *parent, const QString &title, const QIcon &icon,
     Aero::TaskDialog dialog(parent, title, icon);
 
     QList<QLabel *> lines;
-    QLabel *primaryLine = Aero::bodyLabel(primary);
+    QLabel *primaryLine = Aero::bodyLabel(wrappable(primary));
     primaryLine->setTextFormat(Qt::PlainText);
     dialog.addLine(primaryLine);
     lines << primaryLine;
 
     if (!secondary.isEmpty()) {
-        QLabel *secondaryLine = Aero::bodyLabel(secondary);
+        QLabel *secondaryLine = Aero::bodyLabel(wrappable(secondary));
         secondaryLine->setTextFormat(Qt::PlainText);
         dialog.addLine(secondaryLine);
         lines << secondaryLine;
@@ -69,6 +102,14 @@ void showError(QWidget *parent, const QString &title, const QString &primary,
          secondary);
 }
 
+void showWarning(QWidget *parent, const QString &title, const QString &primary,
+                 const QString &secondary)
+{
+    const QIcon icon = Aero::themeIcon({"dialog-warning", "messagebox_warning"});
+    show(parent, title, icon, QStringLiteral("Windows Exclamation"), primary,
+         secondary);
+}
+
 void showInformation(QWidget *parent, const QString &title,
                      const QString &primary, const QString &secondary)
 {
@@ -77,6 +118,11 @@ void showInformation(QWidget *parent, const QString &title,
     // Win7's own is Windows Background, which the sound theme does not ship,
     // and its plain ding is the nearest it has
     show(parent, title, icon, QStringLiteral("Windows Ding"), primary, secondary);
+}
+
+QString explorerTitle()
+{
+    return ControlPanel::Branding::brand(QStringLiteral("Linux Explorer"));
 }
 
 } // namespace MessageBoxes

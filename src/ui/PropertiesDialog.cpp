@@ -1,4 +1,5 @@
 #include "PropertiesDialog.h"
+#include "FileNames.h"
 #include "MessageBoxes.h"
 #include "aero/text.h"
 
@@ -24,7 +25,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#include <cmath>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -50,40 +50,6 @@ constexpr auto kSeparatorColor = "#A0A0A0";
 // Often enough that the numbers look like they are counting, without
 // relaying out the labels on every file the walk passes
 constexpr int kCountInterval = 150;
-
-// Win7 writes a size as "10,1 MB (10 629 632 bytes)"
-QString sizeText(KIO::filesize_t bytes)
-{
-    if (bytes < 1024) {
-        return QObject::tr("%1 bytes (%1 bytes)").arg(bytes);
-    }
-
-    double value = bytes;
-    const QStringList units = {QObject::tr("KB"), QObject::tr("MB"), QObject::tr("GB"), QObject::tr("TB")};
-    int unit = 0;
-    value = value / 1024;
-    while (value >= 1024) {
-        value = value / 1024;
-        unit++;
-    }
-
-    int decimals = 0;
-    if (value <10) {
-        decimals = 2;
-    } else if (value <100) {
-        decimals = 1;
-    } else { 
-        decimals = 0;
-    }
-
-    const double factor = std::pow(10, decimals);
-    value = std::floor(value * factor) / factor;
-    const QString number = QLocale::system().toString(value, 'f', decimals);
-    const QString shortText = QObject::tr("%1 %2").arg(number).arg(units[unit]);
-
-    const QString exact = QLocale::system().toString(qulonglong(bytes));
-    return QObject::tr("%1 (%2 bytes)").arg(shortText, exact);
-}
 
 // Win7 gives the long date with the seconds, as in "14 July 2009, 05:20:08"
 QString dateText(const QDateTime &when)
@@ -139,17 +105,6 @@ QCheckBox *check(const QString &text)
     auto *box = new QCheckBox(text);
     Aero::setPointSize(box, 9);
     return box;
-}
-
-// On Linux a file is hidden when its name starts with a dot, so ticking
-// Hidden turns "notes.txt" into ".notes.txt" and unticking it turns it back
-QString hiddenName(const QString &name, bool hidden)
-{
-    if (hidden) {
-        return "."+name;
-    } else {
-        return name.mid(1);
-    }
 }
 
 } // namespace
@@ -270,16 +225,16 @@ QWidget *PropertiesDialog::buildGeneralTab()
 
     // A folder's three start at nothing and count up, see startCounting()
     if (m_item.isDir()) {
-        m_sizeValue = addRow(grid, row, tr("Size:"), sizeText(0));
-        m_sizeOnDiskValue = addRow(grid, row, tr("Size on disk:"), sizeText(0));
+        m_sizeValue = addRow(grid, row, tr("Size:"), FileNames::sizeText(0));
+        m_sizeOnDiskValue = addRow(grid, row, tr("Size on disk:"), FileNames::sizeText(0));
         m_containsValue = addRow(grid, row, tr("Contains:"), QString());
     } else {
-        addRow(grid, row, tr("Size:"), sizeText(m_item.size()));
+        addRow(grid, row, tr("Size:"), FileNames::sizeText(m_item.size()));
 
         const std::optional<KIO::filesize_t> onDisk =
             sizeOnDisk(m_item.localPath());
         if (onDisk)
-            addRow(grid, row, tr("Size on disk:"), sizeText(*onDisk));
+            addRow(grid, row, tr("Size on disk:"), FileNames::sizeText(*onDisk));
     }
     addSeparator(grid, row);
 
@@ -458,12 +413,12 @@ void PropertiesDialog::showCount()
     if (!m_sizeJob)
         return;
 
-    m_sizeValue->setText(sizeText(m_sizeJob->totalSize()));
+    m_sizeValue->setText(FileNames::sizeText(m_sizeJob->totalSize()));
 
     // Only local folders can say how much space they take up
     const std::optional<KIO::filesize_t> onDisk = m_sizeJob->totalSizeOnDisk();
     if (onDisk)
-        m_sizeOnDiskValue->setText(sizeText(*onDisk));
+        m_sizeOnDiskValue->setText(FileNames::sizeText(*onDisk));
     else
         m_sizeOnDiskValue->setText(tr("Unknown"));
 
@@ -522,7 +477,7 @@ void PropertiesDialog::applyChanges(bool closeWhenDone)
     QString newName = typedName;
     const bool wantHidden = m_hidden->isChecked();
     if (wantHidden != m_item.isHidden())
-        newName = hiddenName(newName, wantHidden);
+        newName = FileNames::hiddenName(newName, wantHidden);
 
     if (newName == m_item.name()) {
         finishApplying(closeWhenDone);

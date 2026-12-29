@@ -55,6 +55,14 @@ void showLocationUnavailable(QWidget *parent, const QString &path,
                 translate("%1 is not accessible.").arg(path), reason);
 }
 
+void showLocationMissing(QWidget *parent, const QString &path)
+{
+    showFailure(parent, translate("Location is not available"),
+                translate("%1 refers to a location that is unavailable.").arg(path),
+                translate("It may have been moved, renamed or deleted, or it may "
+                          "be on a drive or network that is not connected."));
+}
+
 bool askForAdminAccess(QWidget *parent, const QString &folderName)
 {
     // The folder's own name is the title, as in Windows

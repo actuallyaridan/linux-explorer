@@ -7,9 +7,52 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHeaderView>
+#include <QMouseEvent>
+#include <QObject>
 #include <QTreeView>
 
 namespace Aero {
+
+namespace {
+
+// Watches the mouse for deselectOnEmptyClick(), and never takes a click away
+// from the widget it was meant for
+class EmptyClickFilter : public QObject {
+public:
+    EmptyClickFilter(QWidget *watched, const QList<QAbstractItemView *> &views)
+        : QObject(watched)
+        , m_views(views)
+    {
+        watched->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress)
+            pressed(watched, static_cast<QMouseEvent *>(event));
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    void pressed(QObject *watched, QMouseEvent *event)
+    {
+        // Held down to add to a selection, so a near miss must not lose it
+        if (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+            return;
+
+        for (QAbstractItemView *view : std::as_const(m_views)) {
+            const bool onItem = watched == view->viewport()
+                && view->indexAt(event->position().toPoint()).isValid();
+            if (!onItem)
+                view->clearSelection();
+        }
+    }
+
+    QList<QAbstractItemView *> m_views;
+};
+
+} // namespace
 
 void configureListTree(QTreeView *tree)
 {
@@ -44,6 +87,18 @@ void configureListTree(QTreeView *tree)
     const QFontMetrics metrics(tree->header()->font());
     const int padding = 4;
     tree->header()->setFixedHeight(metrics.height() + 2 * padding + 1);
+}
+
+void deselectOnEmptyClick(QAbstractItemView *view)
+{
+    new EmptyClickFilter(view->viewport(), { view });
+}
+
+void deselectOnEmptyClick(QWidget *page, const QList<QAbstractItemView *> &views)
+{
+    for (QAbstractItemView *view : views)
+        deselectOnEmptyClick(view);
+    new EmptyClickFilter(page, views);
 }
 
 } // namespace Aero

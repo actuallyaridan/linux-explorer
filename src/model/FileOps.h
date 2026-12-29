@@ -7,6 +7,8 @@
 
 #include <KFileItem>
 
+#include <functional>
+
 class QDropEvent;
 class QWidget;
 
@@ -27,33 +29,18 @@ void deletePermanently(const QList<QUrl> &urls, QWidget *window);
 
 void emptyTrash(QWidget *window);
 
-// FIXME
-// It feels wrong to use this global variable in general, but at the same time,
-// we don't have to worry about dangling contexts.
-//
-// Inline rather than static, since a static one in a header gives every file
-// that includes it a private copy of its own, so a rename finishing in
-// FileOps.cpp signalled a copy MainWindow.cpp was not listening to
-class GlobalRenameContext : public QObject {
-    Q_OBJECT
+// Told where the files ended up once a rename is done, and never called when
+// the window that asked has been closed by then
+using RenameFinished = std::function<void(const QList<QUrl> &urls)>;
 
-public:
-    GlobalRenameContext() = default;
-
-Q_SIGNALS:
-    void finishRename(const QUrl &url);
-
-    void finishRenameBatch(const QList<QUrl> &urls);
-};
-
-inline GlobalRenameContext GLOBAL_RENAME_CONTEXT;
-
-bool rename(const QUrl &url, const QString &newName, QWidget *window);
+// False when there is nothing to do, the name being empty or unchanged
+bool rename(const QUrl &url, const QString &newName, QWidget *window,
+            const RenameFinished &finished);
 
 // Win7's multiple rename, one base name and a counter, run as a job per file
 // so a collision fails without taking the batch down
 bool renameBatch(const QList<KFileItem> &items, const QString &baseName,
-                 QWidget *window);
+                 QWidget *window, const RenameFinished &finished);
 void createFolder(const QUrl &parentDir, const QString &name, QWidget *window);
 
 // Win7's create shortcut, as a symlink rather than a desktop entry
@@ -90,6 +77,11 @@ void openWith(const QList<KFileItem> &items, QWidget *window);
 
 void openTerminalAt(const QUrl &directory, QWidget *window);
 
+// Runs a program the way Win7's address bar does, with whatever follows its
+// name handed to it and the folder as where it starts. False when there is no
+// such program
+bool runCommand(const QString &command, const QUrl &folder, QWidget *window);
+
 // Starts the first of the desktop files given that is installed, by name and
 // without the .desktop ending, and false when none of them are
 bool openApplication(const QStringList &desktopNames, QWidget *window);
@@ -97,6 +89,8 @@ bool openApplication(const QStringList &desktopNames, QWidget *window);
 void showProperties(const QList<KFileItem> &items, QWidget *window);
 
 void undo();
+void redo();
 bool isUndoAvailable();
+bool isRedoAvailable();
 
 } // namespace FileOps

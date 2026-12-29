@@ -11,6 +11,7 @@
 #include "MainWindow.h"
 #include "Assets.h"
 #include "aero/buttons.h"
+#include "aero/glass.h"
 #include "aero/icons.h"
 #include "aero/sounds.h"
 #include "Locations.h"
@@ -140,7 +141,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("explorer");
     // Explorer's own sounds follow the Sound window's scheme
     Aero::setSoundResolver(ControlPanel::explorerSoundFile);
-    app.setApplicationVersion(QStringLiteral("3.0"));
+    app.setApplicationVersion(QStringLiteral("3.1"));
 
     // A decoration theme's exception list matches on the window class, which on
     // Wayland is the app id and is read from this as each window is created.
@@ -182,6 +183,9 @@ int main(int argc, char *argv[]) {
         QStringLiteral("Folders to open, or files to reveal with --select."),
         QStringLiteral("[url...]"));
     parser.process(app);
+
+    // Before any window is built, as that is when its panels are marked
+    Aero::keepPanelsOpaque(&app);
 
     // Its own small process: no window, no bus name, just the tray icon
     // and the restart popup
@@ -248,8 +252,9 @@ int main(int argc, char *argv[]) {
         service->ShowFolders(uris, startupId);
 
     // A reveal naming only files that no longer exist can get here with no
-    // window, which would be a process the user cannot see or quit
-    if (MainWindow::openWindowCount() == 0)
+    // window, which would be a process the user cannot see or quit. A folder
+    // that does not exist only gets its message, and closing that quits
+    if (MainWindow::openWindowCount() == 0 && !MainWindow::isReportingMissing())
         MainWindow::openWindow(Locations::computer(), {}, startupId);
 
     return app.exec();

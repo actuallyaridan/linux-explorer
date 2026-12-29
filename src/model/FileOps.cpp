@@ -1,16 +1,21 @@
 #include "FileOps.h"
 #include "AccessDialogs.h"
+#include "FileNames.h"
 #include "FileProgressDialog.h"
+#include "MessageBoxes.h"
 #include "PropertiesDialog.h"
 
+#include <KApplicationTrader>
 #include <KIO/ApplicationLauncherJob>
 #include <KIO/AskUserActionInterface>
+#include <KIO/CommandLauncherJob>
 #include <KIO/CopyJob>
 #include <KIO/DeleteJob>
 #include <KIO/DropJob>
 #include <KIO/EmptyTrashJob>
 #include <KIO/FileUndoManager>
 #include <KIO/JobTracker>
+#include <KIO/JobUiDelegate>
 #include <KIO/JobUiDelegateFactory>
 #include <KIO/MkpathJob>
 #include <KIO/OpenUrlJob>
@@ -19,7 +24,6 @@
 #include <KIO/RestoreJob>
 #include <KIO/WidgetsAskUserActionHandler>
 #include <KJobTrackerInterface>
-#include <KMessageBox>
 #include <KNotification>
 #include <KPropertiesDialog>
 #include <KService>
@@ -30,7 +34,10 @@
 #include <QClipboard>
 #include <QDir>
 #include <QDropEvent>
+#include <QFileInfo>
+#include <QHash>
 #include <QMimeData>
+#include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -44,6 +51,89 @@ KJobUiDelegate *delegateFor(QWidget *window)
 {
     return KIO::createDefaultJobUiDelegate(KJobUiDelegate::AutoHandlingEnabled, window);
 }
+
+// Whether a copy lands in the folder its original is in
+bool isBesideOriginal(const QUrl &source, const QUrl &copy)
+{
+    const auto parent = QUrl::RemoveFilename | QUrl::StripTrailingSlash;
+    const QUrl sourceFolder =
+        source.adjusted(QUrl::StripTrailingSlash).adjusted(parent);
+    const QUrl copyFolder =
+        copy.adjusted(QUrl::StripTrailingSlash).adjusted(parent);
+    return sourceFolder == copyFolder;
+}
+
+// KIO asks for a new name when a file is copied into the folder it is already
+// in, where Win7 just makes "notes - Copy.txt", so that question is answered
+// here and every other one is passed on to the user
+class CopyQuestions : public KIO::WidgetsAskUserActionHandler
+{
+public:
+    void askUserRename(KJob *job, const QString &title, const QUrl &source,
+                       const QUrl &destination, KIO::RenameDialog_Options options,
+                       KIO::filesize_t sourceSize, KIO::filesize_t destinationSize,
+                       const QDateTime &sourceCreated,
+                       const QDateTime &destinationCreated,
+                       const QDateTime &sourceModified,
+                       const QDateTime &destinationModified) override
+    {
+        auto *copyJob = qobject_cast<KIO::CopyJob *>(job);
+        const bool copying =
+            copyJob && copyJob->operationMode() == KIO::CopyJob::Copy;
+        if (copying && isBesideOriginal(source, destination)) {
+            const bool isFolder = options.testFlag(KIO::RenameDialog_DestIsDirectory);
+            const QUrl free = freeCopyUrl(source, destination, isFolder);
+            Q_EMIT askUserRenameResult(KIO::Result_Rename, free, job);
+            return;
+        }
+
+        KIO::WidgetsAskUserActionHandler::askUserRename(
+            job, title, source, destination, options, sourceSize, destinationSize,
+            sourceCreated, destinationCreated, sourceModified, destinationModified);
+    }
+
+private:
+    static QUrl freeCopyUrl(const QUrl &source, const QUrl &taken, bool isFolder)
+    {
+        const QUrl original = source.adjusted(QUrl::StripTrailingSlash);
+        const QUrl folder = original.adjusted(QUrl::RemoveFilename);
+
+        // Counting on from the name just refused, which is all there is to go
+        // by on a remote folder, as only a local one can be looked in
+        bool passedTaken = original == taken.adjusted(QUrl::StripTrailingSlash);
+        int number = 1;
+        while (true) {
+            const QString name =
+                FileNames::copyName(original.fileName(), isFolder, number);
+            QUrl candidate = folder;
+            candidate.setPath(folder.path() + name);
+            ++number;
+
+            if (!passedTaken) {
+                passedTaken = candidate == taken;
+                continue;
+            }
+
+            // A broken link does not exist to Qt, but its name is taken
+            const QFileInfo info(candidate.toLocalFile());
+            const bool exists = info.exists() || info.isSymLink();
+            if (candidate.isLocalFile() && exists)
+                continue;
+            return candidate;
+        }
+    }
+};
+
+// The class can only be made by its own kind, hence the subclass
+class CopyDelegate : public KIO::JobUiDelegate
+{
+public:
+    explicit CopyDelegate(QWidget *window)
+        : KIO::JobUiDelegate(KJobUiDelegate::AutoHandlingEnabled, window,
+                             {new CopyQuestions})
+    {
+    }
+};
 
 // Reporting only, the job staying KIO's, and jobs hide their progress info so
 // the desktop's global tracker does not show a second indicator
@@ -79,9 +169,24 @@ QString nameOf(const QList<QUrl> &urls)
     return urls.isEmpty() ? QString() : nameOf(urls.first());
 }
 
-// A permission refusal gets Windows' own wording and dialog and everything else
-// keeps KIO's, so the automatic error box is off to stop the two both appearing
-// while the delegate stays, the conflict prompts coming from it
+// Win7's box for any failed job, saying what could not be done and why
+void showJobError(KJob *job, QWidget *window, const QString &title,
+                  const QString &subject)
+{
+    const int error = job->error();
+    // Cancelling is not a failure
+    if (error == KJob::NoError || error == KIO::ERR_USER_CANCELED)
+        return;
+
+    // A permission refusal gets Windows' own reason, and the rest KIO's
+    if (AccessDialogs::isPermissionError(error))
+        AccessDialogs::showFailure(window, title, subject);
+    else
+        MessageBoxes::showError(window, title, subject, job->errorString());
+}
+
+// The automatic error box is off to stop it and ours both appearing, while the
+// delegate stays, the conflict prompts coming from it
 void reportFailures(KJob *job, QWidget *window, const QString &title,
                     const QString &subject)
 {
@@ -95,16 +200,22 @@ void reportFailures(KJob *job, QWidget *window, const QString &title,
 
     QObject::connect(job, &KJob::result, context,
                      [window, title, subject](KJob *finished) {
-        const int error = finished->error();
-        // Cancelling is not a failure
-        if (error == KJob::NoError || error == KIO::ERR_USER_CANCELED)
-            return;
-        if (AccessDialogs::isPermissionError(error))
-            AccessDialogs::showFailure(window, title, subject);
-        else
-            KMessageBox::error(window, finished->errorString());
+        showJobError(finished, window, title, subject);
     });
 }
+
+// Undo runs its own jobs, whose errors come here instead of KDE's box
+class UndoErrors : public KIO::FileUndoManager::UiInterface
+{
+public:
+    void jobError(KIO::Job *job) override
+    {
+        // Whichever window is in front by now, as the one that asked may
+        // have been closed since
+        showJobError(job, QApplication::activeWindow(), MessageBoxes::explorerTitle(),
+                     translate("The last action could not be undone."));
+    }
+};
 
 // KIO's own delete confirmation, whose answer arrives asynchronously, so the
 // work comes in as a continuation and each request gets a handler that deletes
@@ -165,7 +276,7 @@ void copy(const QList<QUrl> &sources, const QUrl &destination, QWidget *window)
     if (sources.isEmpty())
         return;
     KIO::CopyJob *job = KIO::copy(sources, destination, KIO::HideProgressInfo);
-    job->setUiDelegate(delegateFor(window));
+    job->setUiDelegate(new CopyDelegate(window));
     reportFailures(job, window, translate("Error Copying File or Folder"),
                    translate("Cannot copy %1.").arg(nameOf(sources)));
     KIO::FileUndoManager::self()->recordCopyJob(job);
@@ -255,137 +366,116 @@ void emptyTrash(QWidget *window)
 
 namespace {
 
-// Runs one or more renames and remembers where the first file ended up, so
-// the view can select it once they are done
-class RenameInstance
-{
-public:
-    RenameInstance(QWidget *window, const QUrl &fallbackPath)
-        : m_window(window)
-        , m_renamedPaths()
-    {
-        m_renamedPaths.append(fallbackPath);
-    }
-
-    RenameInstance(QWidget *window, const QList<QUrl> &fallbackPaths)
-        : m_window(window)
-        , m_renamedPaths(fallbackPaths)
-    {
-    }
-
-    QObject *context() const
-    {
-        return m_context;
-    }
-
-    QUrl renamedPath() const
-    {
-        Q_ASSERT((m_renamedPaths.length() == 1));
-        return m_renamedPaths.value(0);
-    }
-
-    QList<QUrl> renamedPaths() const
-    {
-        return m_renamedPaths;
-    }
-
-    // Null when there is nothing to do, the name being empty or unchanged
-    KIO::CopyJob *startRename(const QUrl &url, const QString &newName)
-    {
-        if (newName.isEmpty() || newName == url.fileName())
-            return nullptr;
-
-        QUrl target = url.adjusted(QUrl::RemoveFilename);
-        target.setPath(target.path() + newName);
-
-        KIO::CopyJob *job = KIO::moveAs(url, target);
-
-        if (m_window)
-            m_context = m_window;
-        else
-            m_context = job;
-
-        QObject::connect(job, &KIO::CopyJob::copyingDone, context(),
-                         [this](KIO::Job *finished, const QUrl &, const QUrl &newPath,
-                                const QDateTime &, bool, bool) {
-            const bool cancelled = finished->error() == KIO::ERR_USER_CANCELED;
-            if (cancelled)
-                return;
-
-            if (!m_initialized) {
-                m_renamedPaths.clear();
-                m_initialized = true;
-            }
-
-            m_renamedPaths.append(newPath);
-        });
-
-        job->setUiDelegate(delegateFor(m_window));
-        reportFailures(job, m_window, translate("Error Renaming File or Folder"),
-                       translate("Cannot rename %1.").arg(nameOf(url)));
-        KIO::FileUndoManager::self()->recordCopyJob(job);
-        return job;
-    }
-
-private:
-    QWidget *m_window = nullptr;
-    QObject *m_context = nullptr;
-    QList<QUrl> m_renamedPaths;
-    bool m_initialized = false;
-};
-
 struct RenameStep {
     QUrl url;
     QString newName;
 };
 
-// One at a time, since firing them together races several jobs at overlapping
-// target names and stacks their overwrite prompts on top of each other
-bool renameChain(RenameInstance *instance, QList<RenameStep> steps)
+// Null when there is nothing to do, the name being empty or unchanged
+KIO::CopyJob *startRename(const RenameStep &step, QWidget *window)
 {
-    if (steps.isEmpty())
+    if (step.newName.isEmpty() || step.newName == step.url.fileName())
+        return nullptr;
+
+    QUrl target = step.url.adjusted(QUrl::RemoveFilename);
+    target.setPath(target.path() + step.newName);
+
+    KIO::CopyJob *job = KIO::moveAs(step.url, target);
+    job->setUiDelegate(delegateFor(window));
+    reportFailures(job, window, translate("Error Renaming File or Folder"),
+                   translate("Cannot rename %1.").arg(nameOf(step.url)));
+    KIO::FileUndoManager::self()->recordCopyJob(job);
+    return job;
+}
+
+// Renames files one at a time, since firing them together races several jobs at
+// overlapping target names and stacks their overwrite prompts on each other
+//
+// Nothing outside owns it, so it deletes itself when it is done, and a window
+// closed halfway through neither leaks it nor leaves half the files renamed
+class RenameQueue : public QObject
+{
+public:
+    RenameQueue(const QList<RenameStep> &steps, QWidget *window,
+                const FileOps::RenameFinished &finished)
+        : m_steps(steps)
+        , m_window(window)
+        , m_hadWindow(window != nullptr)
+        , m_finished(finished)
+    {
+        for (const RenameStep &step : steps)
+            m_originals.append(step.url);
+    }
+
+    // False when no file had anything to do, and the queue is then the
+    // caller's to delete
+    bool startNext()
+    {
+        while (!m_steps.isEmpty()) {
+            const RenameStep step = m_steps.takeFirst();
+            KIO::CopyJob *job = startRename(step, m_window);
+            if (!job)
+                continue;
+
+            connect(job, &KIO::CopyJob::copyingDone, this,
+                    [this](KIO::Job *, const QUrl &, const QUrl &newUrl,
+                           const QDateTime &, bool, bool) {
+                m_renamed.append(newUrl);
+            });
+            connect(job, &KJob::result, this, &RenameQueue::stepFinished);
+            return true;
+        }
         return false;
+    }
 
-    const RenameStep step = steps.takeFirst();
-    KIO::CopyJob *job = instance->startRename(step.url, step.newName);
-
-    // Nothing to do for this file, so straight on to the next
-    if (!job)
-        return renameChain(instance, steps);
-
-    QObject::connect(job, &KJob::result, instance->context(),
-                     [instance, steps](KJob *finished) {
-        const bool cancelled = finished->error() == KIO::ERR_USER_CANCELED;
-        if (!cancelled && renameChain(instance, steps))
+private:
+    void stepFinished(KJob *job)
+    {
+        // Cancelling one prompt gives up on the rest as well
+        const bool cancelled = job->error() == KIO::ERR_USER_CANCELED;
+        if (!cancelled && startNext())
             return;
 
-        Q_EMIT GLOBAL_RENAME_CONTEXT.finishRenameBatch(instance->renamedPaths());
-        delete instance;
-    });
+        // With nothing renamed the files are still where they were
+        QList<QUrl> urls = m_renamed;
+        if (urls.isEmpty())
+            urls = m_originals;
 
+        const bool windowClosed = m_hadWindow && !m_window;
+        if (m_finished && !windowClosed)
+            m_finished(urls);
+        deleteLater();
+    }
+
+    QList<RenameStep> m_steps;
+    QList<QUrl> m_originals;
+    QList<QUrl> m_renamed;
+    QPointer<QWidget> m_window;
+    bool m_hadWindow = false;
+    FileOps::RenameFinished m_finished;
+};
+
+bool startRenames(const QList<RenameStep> &steps, QWidget *window,
+                  const FileOps::RenameFinished &finished)
+{
+    auto *queue = new RenameQueue(steps, window, finished);
+    if (!queue->startNext()) {
+        delete queue;
+        return false;
+    }
     return true;
 }
 
 } // namespace
 
-bool rename(const QUrl &url, const QString &newName, QWidget *window)
+bool rename(const QUrl &url, const QString &newName, QWidget *window,
+            const RenameFinished &finished)
 {
-    auto *instance = new RenameInstance(window, url);
-    KIO::CopyJob *job = instance->startRename(url, newName);
-    if (!job) {
-        delete instance;
-        return false;
-    }
-
-    QObject::connect(job, &KJob::result, instance->context(), [instance](KJob *) {
-        Q_EMIT GLOBAL_RENAME_CONTEXT.finishRename(instance->renamedPath());
-        delete instance;
-    });
-    return true;
+    return startRenames({{url, newName}}, window, finished);
 }
 
 bool renameBatch(const QList<KFileItem> &items, const QString &baseName,
-                 QWidget *window)
+                 QWidget *window, const RenameFinished &finished)
 {
     Q_ASSERT(!items.isEmpty());
 
@@ -393,7 +483,7 @@ bool renameBatch(const QList<KFileItem> &items, const QString &baseName,
         return false;
 
     if (items.size() == 1)
-        return rename(items.first().url(), baseName, window);
+        return rename(items.first().url(), baseName, window, finished);
 
     // The editor is prefilled with one file's real name, so an unchanged
     // commit still carries its extension and every file would end up with two
@@ -406,35 +496,17 @@ bool renameBatch(const QList<KFileItem> &items, const QString &baseName,
             stem.chop(firstSuffix.size());
     }
 
-    QList<QUrl> fallbackPaths;
-    fallbackPaths.reserve(items.size());
-
     // Windows numbers from one, before the extension
     QList<RenameStep> steps;
     steps.reserve(items.size());
     int counter = 1;
     for (const KFileItem &item : items) {
-        fallbackPaths.append(item.url());
-
-        const QString name = item.name();
-        const int dot = name.lastIndexOf(QLatin1Char('.'));
-        const bool keepsExtension = dot > 0 && !item.isDir();
-        const QString suffix = keepsExtension ? name.mid(dot) : QString();
-
-        const QString newName = QStringLiteral("%1 (%2)%3")
-                                    .arg(stem)
-                                    .arg(counter)
-                                    .arg(suffix);
+        const QString newName =
+            FileNames::numberedName(item.name(), item.isDir(), stem, counter);
         steps.append({item.url(), newName});
         ++counter;
     }
-
-    auto *instance = new RenameInstance(window, fallbackPaths);
-    if (!renameChain(instance, steps)) {
-        delete instance;
-        return false;
-    }
-    return true;
+    return startRenames(steps, window, finished);
 }
 
 void extractArchive(const QUrl &archiveUrl, const QUrl &destination,
@@ -592,7 +664,7 @@ void dropOn(QDropEvent *event, const QUrl &destination, QWidget *window)
     }
 
     KIO::DropJob *job = KIO::drop(event, destination, KIO::HideProgressInfo);
-    job->setUiDelegate(delegateFor(window));
+    job->setUiDelegate(new CopyDelegate(window));
     // Which of copy, move and link this became is not known yet, so the
     // message names where the files were going
     reportFailures(job, window, translate("Error Copying File or Folder"),
@@ -630,6 +702,8 @@ void openItem(const KFileItem &item, QWidget *window)
 
     auto *job = new KIO::OpenUrlJob(item.url(), item.mimetype());
     job->setUiDelegate(delegateFor(window));
+    reportFailures(job, window, nameOf(item.url()),
+                   translate("Cannot open %1.").arg(nameOf(item.url())));
     job->setShowOpenOrExecuteDialog(true);   // the run or display prompt
     job->start();
 }
@@ -648,6 +722,8 @@ void openWith(const QList<KFileItem> &items, QWidget *window)
     auto *job = new KIO::ApplicationLauncherJob();
     job->setUrls(urls);
     job->setUiDelegate(delegateFor(window));
+    reportFailures(job, window, nameOf(urls),
+                   translate("Cannot open %1.").arg(nameOf(urls)));
     job->start();
 }
 
@@ -659,7 +735,88 @@ void openTerminalAt(const QUrl &directory, QWidget *window)
     auto *job = new KTerminalLauncherJob(QString());
     job->setWorkingDirectory(directory.toLocalFile());
     job->setUiDelegate(delegateFor(window));
+    reportFailures(job, window, MessageBoxes::explorerTitle(),
+                   translate("The terminal could not be opened."));
     job->start();
+}
+
+namespace {
+
+// Whether a program has a window of its own, which is so when it is in the
+// Start menu and not marked as one for the terminal
+bool hasOwnWindow(const QString &program)
+{
+    const KService::List found =
+        KApplicationTrader::query([&program](const KService::Ptr &service) {
+        const QStringList parts = QProcess::splitCommand(service->exec());
+        if (parts.isEmpty() || service->terminal())
+            return false;
+        return QFileInfo(parts.first()).fileName() == program;
+    });
+    return !found.isEmpty();
+}
+
+// The Linux program for one of Windows' own, or nothing
+QStringList windowsProgram(const QString &name)
+{
+    static const QHash<QString, QStringList> programs = {
+        {QStringLiteral("calc"),
+         {QStringLiteral("org.kde.kcalc"), QStringLiteral("org.gnome.Calculator")}},
+        {QStringLiteral("mspaint"), {QStringLiteral("org.kde.kolourpaint")}},
+        {QStringLiteral("taskmgr"), {QStringLiteral("org.kde.plasma-systemmonitor")}},
+    };
+    return programs.value(name);
+}
+
+} // namespace
+
+bool runCommand(const QString &command, const QUrl &folder, QWidget *window)
+{
+    QStringList arguments = QProcess::splitCommand(command);
+    if (arguments.isEmpty())
+        return false;
+    const QString program = arguments.takeFirst();
+    // A path was already looked for as one
+    if (program.contains(QLatin1Char('/')))
+        return false;
+
+    QString startFolder = QDir::homePath();
+    if (folder.isLocalFile())
+        startFolder = folder.toLocalFile();
+
+    if (QStandardPaths::findExecutable(program).isEmpty()) {
+        QString name = program.toLower();
+        if (name.endsWith(QLatin1String(".exe")))
+            name.chop(4);
+
+        if (name == QLatin1String("cmd")) {
+            openTerminalAt(QUrl::fromLocalFile(startFolder), window);
+            return true;
+        }
+        if (name == QLatin1String("notepad")) {
+            const KService::Ptr editor =
+                KApplicationTrader::preferredService(QStringLiteral("text/plain"));
+            return editor && openApplication({editor->desktopEntryName()}, window);
+        }
+        return openApplication(windowsProgram(name), window);
+    }
+
+    KJob *job = nullptr;
+    if (hasOwnWindow(program)) {
+        auto *launcher = new KIO::CommandLauncherJob(program, arguments);
+        launcher->setWorkingDirectory(startFolder);
+        job = launcher;
+    } else {
+        // In a terminal, or there would be nothing to see of it
+        auto *launcher = new KTerminalLauncherJob(command);
+        launcher->setWorkingDirectory(startFolder);
+        job = launcher;
+    }
+    job->setUiDelegate(delegateFor(window));
+    reportFailures(job, window, program,
+                   translate("%1 could not be started.").arg(program));
+    job->start();
+    return true;
 }
 
 bool openApplication(const QStringList &desktopNames, QWidget *window)
@@ -671,6 +828,8 @@ bool openApplication(const QStringList &desktopNames, QWidget *window)
 
         auto *job = new KIO::ApplicationLauncherJob(service);
         job->setUiDelegate(delegateFor(window));
+        reportFailures(job, window, service->name(),
+                       translate("%1 could not be started.").arg(service->name()));
         job->start();
         return true;
     }
@@ -704,14 +863,40 @@ void showProperties(const QList<KFileItem> &items, QWidget *window)
     dialog->show();
 }
 
+namespace {
+
+KIO::FileUndoManager *undoManager()
+{
+    auto *manager = KIO::FileUndoManager::self();
+    // The manager owns it from here
+    static bool installed = false;
+    if (!installed) {
+        installed = true;
+        manager->setUiInterface(new UndoErrors);
+    }
+    return manager;
+}
+
+} // namespace
+
 void undo()
 {
-    KIO::FileUndoManager::self()->undo();
+    undoManager()->undo();
+}
+
+void redo()
+{
+    undoManager()->redo();
 }
 
 bool isUndoAvailable()
 {
     return KIO::FileUndoManager::self()->isUndoAvailable();
+}
+
+bool isRedoAvailable()
+{
+    return KIO::FileUndoManager::self()->isRedoAvailable();
 }
 
 } // namespace FileOps

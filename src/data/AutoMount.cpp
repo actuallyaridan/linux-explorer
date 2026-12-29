@@ -93,7 +93,7 @@ void setOnAttachEnabled(bool enabled)
     const bool master = anythingWantsAutomount(config);
     general.writeEntry(kEnabled, master);
 
-    config.sync();
+    config.syncNow();
     setKdedModuleLoaded(master);
 }
 

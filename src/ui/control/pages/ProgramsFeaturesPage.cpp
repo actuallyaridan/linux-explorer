@@ -3,8 +3,9 @@
 #include "MessageBoxes.h"
 #include "ui/control/IconHelper.h"
 #include "ui/control/ListTable.h"
-#include "ui/control/SummaryPane.h"
+#include "SummaryPane.h"
 #include "ui/control/Win7Ui.h"
+#include "aero/listview.h"
 #include "aero/sounds.h"
 #include "aero/taskdialog.h"
 
@@ -785,6 +786,7 @@ QWidget *ProgramsFeaturesPage::buildList()
     m_icons->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_icons->setPalette(m_tree->palette());
     Aero::setPointSize(m_icons, 9);
+    Aero::deselectOnEmptyClick(m_icons);
 
     connect(m_tree->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &ProgramsFeaturesPage::selectionChanged);

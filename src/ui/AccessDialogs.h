@@ -23,6 +23,9 @@ void showFailure(QWidget *parent, const QString &title, const QString &primary,
 void showLocationUnavailable(QWidget *parent, const QString &path,
                              const QString &reason = {});
 
+// For a folder that is not there at all, rather than one that refuses
+void showLocationMissing(QWidget *parent, const QString &path);
+
 // The elevation prompt, true for Continue and false for Cancel or Escape
 bool askForAdminAccess(QWidget *parent, const QString &folderName);
 

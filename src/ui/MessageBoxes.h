@@ -16,8 +16,17 @@ namespace MessageBoxes {
 void showError(QWidget *parent, const QString &title, const QString &primary,
                const QString &secondary = {});
 
+// The yellow warning icon and the exclamation sound, for something that did not
+// go as asked but broke nothing
+void showWarning(QWidget *parent, const QString &title, const QString &primary,
+                 const QString &secondary = {});
+
 // The same for news that is not bad, with the information icon and no alarm
 void showInformation(QWidget *parent, const QString &title,
                      const QString &primary, const QString &secondary = {});
+
+// Windows Explorer, or Linux Explorer without the Windows names, the title of
+// every box that is about the program rather than one file or folder
+QString explorerTitle();
 
 } // namespace MessageBoxes

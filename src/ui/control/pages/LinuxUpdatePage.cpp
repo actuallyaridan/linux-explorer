@@ -231,22 +231,27 @@ LinuxUpdatePage::LinuxUpdatePage(QScrollArea *sidebar, QWidget *parent)
 
     // Install button row, sits below the subtitle inside textCol, right-aligned.
     // Showing it naturally expands the status box height
+    //
+    // No stylesheet on the row or the buttons: either one would stop the theme
+    // drawing them the way it draws the buttons in every dialog. The theme leaves
+    // hardly any room beside the text, so like there they get a minimum width
+    const auto makeRoomy = [](QPushButton *button) {
+        const int text = button->fontMetrics().horizontalAdvance(button->text());
+        button->setMinimumWidth(qMax(75, text + 24));
+    };
     m_rightWidget = new QWidget;
-    m_rightWidget->setStyleSheet("background: transparent;");
     auto *btnRow = new QHBoxLayout(m_rightWidget);
     btnRow->setContentsMargins(0, 6, 0, 0);
     btnRow->setSpacing(0);
     btnRow->addStretch(1);
 
     m_installBtn = new QPushButton("Install updates");
-    m_installBtn->setStyleSheet(
-        "QPushButton { padding-left: 12px; padding-right: 12px; }");
+    makeRoomy(m_installBtn);
     connect(m_installBtn, &QPushButton::clicked, this, &LinuxUpdatePage::installUpdates);
     btnRow->addWidget(m_installBtn);
 
     m_restartBtn = new QPushButton("Restart now");
-    m_restartBtn->setStyleSheet(
-        "QPushButton { padding-left: 12px; padding-right: 12px; }");
+    makeRoomy(m_restartBtn);
     connect(m_restartBtn, &QPushButton::clicked, this, []() { restartComputer(); });
     m_restartBtn->hide();
     btnRow->addWidget(m_restartBtn);

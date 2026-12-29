@@ -13,7 +13,7 @@ class QListWidgetItem;
 class QLabel;
 class QVBoxLayout;
 
-class DetailsPane;
+class SummaryPane;
 
 namespace ControlPanel {
 
@@ -70,7 +70,7 @@ private:
     QLabel *m_statusLabel = nullptr;
 
     // Bottom details pane
-    DetailsPane *m_details = nullptr;
+    SummaryPane *m_details = nullptr;
 
     QVector<ShellDevice> m_devices;
     QVector<ShellDevice> m_printers;

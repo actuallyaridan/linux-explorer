@@ -16,6 +16,8 @@
 #include "Archives.h"
 #include "FileOps.h"
 #include "FileView.h"
+#include "aero/crumbbutton.h"
+#include "aero/glass.h"
 #include "aero/icons.h"
 #include "Locations.h"
 #include "MapDriveDialog.h"
@@ -23,12 +25,14 @@
 #include "OptionsDialog.h"
 #include "NavigationPane.h"
 #include "PreviewPane.h"
+#include "SearchQuery.h"
 #include "Settings.h"
-#include "aero/arrows.h"
+#include "TypedAddress.h"
 #include "aero/buttons.h"
 #include "aero/strips.h"
 #include "aero/text.h"
 #include "aero/artwork.h"
+#include "data/control/Branding.h"
 
 #include <KDirModel>
 #include <KFileItemActions>
@@ -80,6 +84,9 @@
 #include <QWheelEvent>
 #include <QWindow>
 
+#include <cerrno>
+#include <sys/stat.h>
+
 #include <QtGui/qpa/qplatformwindow_p.h>
 
 namespace {
@@ -119,6 +126,23 @@ constexpr int kMaxRecentEntries = 15;
 // In creation order, and owning nothing, windows deleting themselves on close
 QList<MainWindow *> g_windows;
 
+// Messages about missing folders that have no window behind them
+int g_missingReports = 0;
+
+// Only a definite no counts. A folder inside one the user may not enter looks
+// missing to QFileInfo, and that one should offer administrator access instead
+bool isMissing(const QUrl &url)
+{
+    if (!url.isLocalFile())
+        return false;
+
+    struct stat info;
+    const QByteArray path = QFile::encodeName(url.toLocalFile());
+    if (::stat(path.constData(), &info) == 0)
+        return false;
+    return errno == ENOENT || errno == ENOTDIR;
+}
+
 // Where a window may go in the current mode: with the Control Panel alone every
 // location is its home page, and with it turned off its pages are Computer
 QUrl locationForMode(const QUrl &url)
@@ -140,36 +164,6 @@ bool isDevicesAndPrinters(const QUrl &url)
     const QString page = ControlPanel::PageRegistry::pathFor(
         ControlPanel::PageId::DevicesPrinters);
     return Locations::controlPanelPage(url) == page;
-}
-
-bool isEaseOfAccess(const QUrl &url)
-{
-    if (!Locations::isControlPanel(url))
-        return false;
-    const QString page = ControlPanel::PageRegistry::pathFor(
-        ControlPanel::PageId::EaseOfAccess);
-    return Locations::controlPanelPage(url) == page;
-}
-
-// Programs and Features, or the installed updates under it
-bool isPrograms(const QUrl &url)
-{
-    if (!Locations::isControlPanel(url))
-        return false;
-    const QString programs =
-        ControlPanel::PageRegistry::pathFor(ControlPanel::PageId::ProgramsFeatures);
-    return Locations::controlPanelPage(url).startsWith(programs);
-}
-
-// The Fonts page, or one of the fonts in it
-bool isFonts(const QUrl &url)
-{
-    if (!Locations::isControlPanel(url))
-        return false;
-    const QString fonts =
-        ControlPanel::PageRegistry::pathFor(ControlPanel::PageId::Fonts);
-    const QString page = Locations::controlPanelPage(url);
-    return page == fonts || page.startsWith(fonts + QLatin1Char('/'));
 }
 
 // Win7's address bar takes "Control Panel" typed as if it were a path, with
@@ -202,6 +196,11 @@ int MainWindow::openWindowCount()
     return g_windows.size();
 }
 
+bool MainWindow::isReportingMissing()
+{
+    return g_missingReports > 0;
+}
+
 MainWindow *MainWindow::openWindow(const QUrl &folder, const QList<QUrl> &selection,
                                    const QString &startupId)
 {
@@ -220,6 +219,19 @@ MainWindow *MainWindow::openWindow(const QUrl &folder, const QList<QUrl> &select
     const QUrl allowed = locationForMode(target);
     const bool redirected = !allowed.matches(target, QUrl::StripTrailingSlash);
     target = allowed;
+
+    // Win7 puts up the message alone, with no window behind it. Later rather
+    // than now, since another program may be waiting for this call to return
+    if (isMissing(target)) {
+        ++g_missingReports;
+        QTimer::singleShot(0, qApp, [target, startupId] {
+            if (!startupId.isEmpty())
+                KWindowSystem::setCurrentXdgActivationToken(startupId);
+            AccessDialogs::showLocationMissing(nullptr, displayPath(target));
+            --g_missingReports;
+        });
+        return nullptr;
+    }
 
     // Two reveal requests for the same folder should end up as one window with
     // both files showing
@@ -452,6 +464,8 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
     // Before the actions and the command bar, which both refer to the file view
     QWidget *body = buildBody();
     buildActions();
+    // Not where the button is made, the Stop action not being there yet
+    updateRefreshButton();
 
     m_commandBar = buildCommandBar();
     root->addWidget(m_commandBar);
@@ -474,6 +488,7 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     Aero::makeInsetWindow(this, central, m_navBar, nullptr);
+    Aero::keepGlassClear(this);
 
     setupShortcuts();
 
@@ -504,10 +519,12 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
         // Same delay as the placeholder, and for the same reason
         layoutPathProgress();
         m_pathProgress->show();
+        updateRefreshButton();
     });
 
     connect(m_model, &DirectoryModel::loadingStarted, this, [this] {
         m_loading = true;
+        m_loadStopped = false;
         m_lastLoadFailed = false;
         invalidateSelection();
         // A rename finishing in some other folder has nothing to select here
@@ -525,6 +542,7 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
         m_pathProgress->hide();
         m_pathProgress->setValue(0);
         m_pathProgressTimer->start();
+        updateRefreshButton();
         updateListMessage();
     });
     connect(m_model, &DirectoryModel::loadingProgress, this, [this](int percent) {
@@ -534,7 +552,9 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
     });
     connect(m_model, &DirectoryModel::loadingFinished, this, [this] {
         m_loading = false;
+        m_lastOpenedUrl = currentUrl();
         m_loadingTimer->stop();
+        updateRefreshButton();
         invalidateSelection();
         // Runs out to full before hiding rather than cutting off partway
         finishPathProgress();
@@ -579,12 +599,40 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
         m_loading = false;
         m_lastLoadFailed = true;
         m_loadingTimer->stop();
+        updateRefreshButton();
         stopPathProgress();
         if (m_stack->currentWidget() == m_loadingPage)
             m_stack->setCurrentWidget(m_listPage);
-        m_details->showMessage(message);
+        updateDetailsPane();
         updateListMessage();
-        reportListingFailure(error, url);
+
+        // Once the lister is done with this error, since going back starts it
+        // on another folder
+        const QUrl failed = currentUrl();
+        QTimer::singleShot(0, this, [this, error, message, url, failed] {
+            // The user may already have gone somewhere else
+            if (currentUrl() != failed)
+                return;
+
+            // A search that stopped partway keeps what it found
+            const bool hasResults =
+                Locations::isSearch(failed) && m_model->rowCount() > 0;
+            if (!hasResults)
+                leaveFailedLocation(failed);
+            reportListingFailure(error, message, url);
+        });
+    });
+
+    // Connecting, ejecting and disconnecting drives report here
+    connect(m_places->placesModel(), &KFilePlacesModel::errorMessage, this,
+            [this](const QString &message) {
+        QTimer::singleShot(0, this, [this, message] {
+            // On top of the drives dialog when that is what asked
+            QWidget *parent = QApplication::activeModalWidget();
+            if (!parent)
+                parent = this;
+            MessageBoxes::showError(parent, MessageBoxes::explorerTitle(), message);
+        });
     });
 
     // Named after whatever it will reverse
@@ -597,6 +645,15 @@ MainWindow::MainWindow(const QUrl &startUrl, QWidget *parent)
             m_actUndo->setText(tr("Undo"));
         else
             m_actUndo->setText(text);
+    });
+    connect(undoManager, &KIO::FileUndoManager::redoAvailable, this,
+            [this](bool available) { m_actRedo->setEnabled(available); });
+    connect(undoManager, &KIO::FileUndoManager::redoTextChanged, this,
+            [this](const QString &text) {
+        if (text.isEmpty())
+            m_actRedo->setText(tr("Redo"));
+        else
+            m_actRedo->setText(text);
     });
 
     const QByteArray geometry = Settings::windowGeometry();
@@ -811,6 +868,21 @@ void MainWindow::buildActions()
 
     m_actUndo = windowAction(tr("Undo"), [] { FileOps::undo(); }, QKeySequence::Undo);
     m_actUndo->setEnabled(FileOps::isUndoAvailable());
+    // Windows' keys first, the menus showing the first one
+    m_actRedo = windowAction(tr("Redo"), [] { FileOps::redo(); },
+                             QKeySequence(Qt::CTRL | Qt::Key_Y));
+    m_actRedo->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y),
+                             QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    m_actRedo->setEnabled(FileOps::isRedoAvailable());
+
+    m_actStop = windowAction(tr("Stop"), [this] {
+        // Escape belongs to the address bar first while that is being edited
+        if (m_pathEdit)
+            endPathEdit();
+        else
+            stopLoading();
+    }, QKeySequence(Qt::Key_Escape));
+    m_actStop->setEnabled(false);
 
     m_actRefresh = windowAction(tr("Refresh"), &MainWindow::refresh,
                                 QKeySequence(Qt::Key_F5));
@@ -985,6 +1057,7 @@ void MainWindow::buildMenuBar()
 
     QMenu *edit = bar->addMenu(tr("&Edit"));
     edit->addAction(m_actUndo);
+    edit->addAction(m_actRedo);
     edit->addSeparator();
     edit->addAction(m_actCut);
     edit->addAction(m_actCopy);
@@ -1111,13 +1184,7 @@ void MainWindow::showPathHistoryMenu()
     for (const QString &path : paths) {
         QAction *action = menu.addAction(path);
         connect(action, &QAction::triggered, this, [this, path] {
-            QUrl target = controlPanelFromTyped(path);
-            if (!target.isValid()) {
-                target = QUrl::fromUserInput(path, QDir::homePath(),
-                                             QUrl::AssumeLocalFile);
-            }
-            if (target.isValid())
-                navigateTo(target);
+            openTyped(path);
         });
     }
 
@@ -1260,7 +1327,7 @@ void MainWindow::buildNavigationBar()
     auto *crumbArea = new QWidget;
     m_pathLayout = new QHBoxLayout(crumbArea);
     m_pathLayout->setContentsMargins(4, 0, 4, 0);
-    m_pathLayout->setSpacing(4);
+    m_pathLayout->setSpacing(0);
     pathBoxLayout->addWidget(crumbArea, 1);
 
     // Inside the box rather than in the layout, positioned by hand and lowered
@@ -1297,18 +1364,21 @@ void MainWindow::buildNavigationBar()
             this, &MainWindow::stopPathProgress);
 
     layout->addWidget(m_pathBox, 1);
-    auto *refreshButton = new QToolButton;
-    refreshButton->setIcon(Aero::themeIcon({"view-refresh", "reload"}));
-    refreshButton->setStyleSheet(
+    m_refreshButton = new QToolButton;
+    m_refreshButton->setStyleSheet(
         QStringLiteral("QToolButton { border: none;"
                        " border-left: 1px solid rgba(121, 121, 121, 173);"
                        " background: transparent; border-image: none; }"));
-    refreshButton->setToolTip(tr("Refresh (F5)"));
-    refreshButton->setFixedWidth(24);
-    refreshButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-    refreshButton->setCursor(Qt::ArrowCursor);
-    pathBoxLayout->addWidget(refreshButton);
-    connect(refreshButton, &QToolButton::clicked, this, &MainWindow::refresh);
+    m_refreshButton->setFixedWidth(24);
+    m_refreshButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    m_refreshButton->setCursor(Qt::ArrowCursor);
+    pathBoxLayout->addWidget(m_refreshButton);
+    connect(m_refreshButton, &QToolButton::clicked, this, [this] {
+        if (m_actStop->isEnabled())
+            stopLoading();
+        else
+            refresh();
+    });
     layout->addSpacing(2);
 
     // The crumb bar is marked transparent by the inset call, so the theme gives
@@ -1323,7 +1393,10 @@ void MainWindow::buildNavigationBar()
     m_searchBox->addAction(Aero::themeIcon({"gtk-search", "system-search"}),
                            QLineEdit::TrailingPosition);
     m_searchBox->setToolTip(tr("Filters this folder as you type. Press Enter to "
-                               "search subfolders as well."));
+                               "search subfolders as well.\n\n"
+                               "You can also narrow it down:\n"
+                               "kind:picture\nsize:>10MB\n"
+                               "datemodified:last week\next:txt"));
 
     // Italic only while the placeholder shows
     connect(m_searchBox, &QLineEdit::textChanged, m_searchBox,
@@ -1352,13 +1425,52 @@ void MainWindow::buildNavigationBar()
 
     connect(m_searchBox, &QLineEdit::textChanged, this, [this](const QString &text) {
         m_controlPanelView->search(text);
-        m_model->setNameFilter(text);
+        m_model->setSearch(SearchQuery(text));
         updateDetailsPane();
         updateListMessage();
     });
     connect(m_searchBox, &QLineEdit::returnPressed, this, &MainWindow::startSearch);
 
     layout->addWidget(m_searchBox);
+}
+
+void MainWindow::updateRefreshButton()
+{
+    // Not in the first moments, or it would flicker on every folder opened
+    const bool canStop = m_loading && !m_loadingTimer->isActive();
+    m_actStop->setEnabled(canStop);
+
+    if (canStop) {
+        m_refreshButton->setIcon(Aero::themeIcon({"process-stop", "dialog-cancel"}));
+        m_refreshButton->setToolTip(tr("Stop (Esc)"));
+    } else {
+        m_refreshButton->setIcon(Aero::themeIcon({"view-refresh", "reload"}));
+        m_refreshButton->setToolTip(tr("Refresh (F5)"));
+    }
+}
+
+void MainWindow::stopLoading()
+{
+    if (!m_loading)
+        return;
+
+    m_model->stop();
+    m_fileView->setLoading(false);
+
+    // The model says nothing of it, so everything a folder that finished
+    // would have put away is put away here
+    m_loading = false;
+    m_loadStopped = true;
+    m_lastOpenedUrl = currentUrl();
+    m_loadingTimer->stop();
+    invalidateSelection();
+    stopPathProgress();
+    updateRefreshButton();
+    if (m_stack->currentWidget() == m_loadingPage)
+        m_stack->setCurrentWidget(m_listPage);
+    applyPendingSelection(true);
+    updateDetailsPane();
+    updateListMessage();
 }
 
 void MainWindow::finishPathProgress()
@@ -1396,21 +1508,8 @@ QIcon MainWindow::locationIcon(const QUrl &url) const
 {
     if (Locations::isComputer(url))
         return Aero::themeIcon({"computer", "computer-laptop"});
-    // The Control Panel pages Win7 gives an icon of their own up here
-    if (isDevicesAndPrinters(url))
-        return Aero::themeIcon({"printer", "preferences-system"});
-    if (isFonts(url))
-        return Aero::themeIcon({"preferences-desktop-font", "preferences-system"});
-    if (isEaseOfAccess(url)) {
-        return Aero::themeIcon({"preferences-desktop-accessibility",
-                                "preferences-system"});
-    }
-    if (isPrograms(url)) {
-        return Aero::themeIcon({"application-vnd.debian.binary-package",
-                                "preferences-system"});
-    }
     if (Locations::isControlPanel(url))
-        return Aero::themeIcon({"preferences-system"});
+        return ControlPanel::View::iconFor(Locations::controlPanelPage(url));
     if (Locations::isSearch(url))
         return Aero::themeIcon({"system-search", "folder-saved-search"});
 
@@ -1459,7 +1558,9 @@ void MainWindow::clearPathLayout()
 {
     while (QLayoutItem *item = m_pathLayout->takeAt(0)) {
         if (QWidget *widget = item->widget()) {
-            m_crumbArrows.remove(widget);
+            // Deleting waits until nothing is running, a message box included,
+            // and until then it would show through the new trail
+            widget->hide();
             widget->deleteLater();
         }
         delete item;
@@ -1519,67 +1620,99 @@ void MainWindow::beginPathEdit()
     m_pathEdit->setCompleter(completer);
 
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
-        QString text = m_pathEdit->text().trimmed();
-        if (text.isEmpty()) {
-            endPathEdit();
-            return;
-        }
-
-        // Not a path at all, but Win7 takes it in the same field
-        const QUrl controlPanel = controlPanelFromTyped(text);
-        if (controlPanel.isValid()) {
-            Settings::addRecentPath(text);
-            if (controlPanel.matches(currentUrl(), QUrl::StripTrailingSlash))
-                endPathEdit();
-            else
-                navigateTo(controlPanel);
-            return;
-        }
-
-        if (text.startsWith(QLatin1Char('~')))
-            text.replace(0, 1, QDir::homePath());
-
-        QUrl target = QUrl::fromUserInput(text, QDir::homePath(),
-                                          QUrl::AssumeLocalFile);
-
-        // Or a nonexistent path pushes a history entry and shows nothing at all
-        if (target.isLocalFile()) {
-            const QFileInfo info(target.toLocalFile());
-            if (info.isFile()) {
-                // A file rather than a folder, which Win7 opens and stays put
-                endPathEdit();
-                FileOps::openItem(KFileItem(target), this);
-                return;
-            }
-            if (!info.isDir()) {
-                m_details->showMessage(tr("Windows can't find '%1'. Check the "
-                                          "spelling and try again.").arg(text));
-                endPathEdit();
-                return;
-            }
-        }
-
-        // Only paths that survived the checks, so the dropdown lists places
-        // that exist, and recorded as typed since elevation is the window's
-        if (target.isValid())
-            Settings::addRecentPath(text);
-
-        // A path typed into an elevated window stays elevated, as its crumbs do
-        if (target.isLocalFile() && currentUrl().scheme() == QLatin1String("admin"))
-            target.setScheme(QStringLiteral("admin"));
-
-        // Navigating rebuilds the trail and destroys the editor, so when it
-        // declines to move the trail has to be put back by hand
-        const bool movesSomewhere = target.isValid()
-            && !target.matches(currentUrl(), QUrl::StripTrailingSlash);
-        if (movesSomewhere)
-            navigateTo(target);
-        else
-            endPathEdit();
+        openTyped(m_pathEdit->text().trimmed());
     });
 
     m_pathEdit->setFocus();
     m_pathEdit->selectAll();
+}
+
+void MainWindow::openTyped(const QString &typed)
+{
+    if (typed.isEmpty()) {
+        endPathEdit();
+        return;
+    }
+
+    // Neither is a path at all, but Win7 takes both in the same field
+    QUrl place = controlPanelFromTyped(typed);
+    if (typed.compare(QLatin1String("control"), Qt::CaseInsensitive) == 0)
+        place = Locations::controlPanel();
+    if (TypedAddress::isShellFolder(typed))
+        place = TypedAddress::shellFolder(typed);
+    if (place.isValid()) {
+        Settings::addRecentPath(typed);
+        // Navigating rebuilds the trail and destroys the editor, so when
+        // there is nowhere to go the trail has to be put back by hand
+        if (place.matches(currentUrl(), QUrl::StripTrailingSlash))
+            endPathEdit();
+        else
+            navigateTo(place);
+        return;
+    }
+
+    const auto sayNotFound = [this, typed] {
+        const QString cannotFind = ControlPanel::Branding::brand(
+            tr("Linux can't find '%1'. Check the spelling and try again."));
+        MessageBoxes::showError(this, MessageBoxes::explorerTitle(),
+                                cannotFind.arg(typed));
+    };
+
+    // Not one of the names there are, and no path either
+    if (TypedAddress::isShellFolder(typed)) {
+        endPathEdit();
+        sayNotFound();
+        return;
+    }
+
+    QString text = TypedAddress::expandVariables(typed);
+    if (text.startsWith(QLatin1Char('~')))
+        text.replace(0, 1, QDir::homePath());
+
+    QUrl target = QUrl::fromUserInput(text, QDir::homePath(), QUrl::AssumeLocalFile);
+
+    // Or a nonexistent path pushes a history entry and shows nothing at all
+    if (target.isLocalFile()) {
+        const QFileInfo info(target.toLocalFile());
+        if (info.isFile()) {
+            // A file rather than a folder, which Win7 opens and stays put
+            endPathEdit();
+            FileOps::openItem(KFileItem(target), this);
+            return;
+        }
+        if (!info.isDir()) {
+            endPathEdit();
+            // A folder the user may not look into is not missing, and
+            // navigating there offers administrator access
+            if (!isMissing(target)) {
+                navigateTo(target);
+                return;
+            }
+
+            // Only now, so a folder is never passed over for a program that
+            // happens to share its name
+            if (!FileOps::runCommand(text, operationFolder(), this))
+                sayNotFound();
+            return;
+        }
+    }
+
+    // Only paths that survived the checks, so the dropdown lists places
+    // that exist, and recorded as typed since elevation is the window's
+    if (target.isValid())
+        Settings::addRecentPath(typed);
+
+    // A path typed into an elevated window stays elevated, as its crumbs do
+    if (target.isLocalFile() && currentUrl().scheme() == QLatin1String("admin"))
+        target.setScheme(QStringLiteral("admin"));
+
+    // Put back by hand here too when it declines to move
+    const bool movesSomewhere = target.isValid()
+        && !target.matches(currentUrl(), QUrl::StripTrailingSlash);
+    if (movesSomewhere)
+        navigateTo(target);
+    else
+        endPathEdit();
 }
 
 void MainWindow::endPathEdit()
@@ -1593,57 +1726,40 @@ void MainWindow::setCrumbTrail(const QUrl &url)
 {
     clearPathLayout();
 
-    // Each arrow drops the children of the crumb to its left, so it is
-    // registered against that crumb, and the first one lists the places instead
-    const auto addArrow = [this](const QUrl &parent) {
-        const QColor arrowColor = Aero::Palette::rgb(Aero::Palette::CrumbArrow);
-        auto *arrow = new Aero::LinkLabel;
-        arrow->setPixmap(Aero::arrowPixmap(Qt::RightArrow, arrowColor, 6));
-        m_crumbArrows.insert(arrow, parent);
-        connect(arrow, &Aero::LinkLabel::clicked, this,
-                [this, arrow] { showCrumbMenu(arrow); });
-        m_pathLayout->addWidget(arrow);
+    const auto addCrumb = [this](const QString &name, const QUrl &folder) {
+        auto *button = new Aero::CrumbButton(name);
+        connect(button, &Aero::CrumbButton::menuRequested, this,
+                [this, button, folder] { showCrumbMenu(button, folder); });
+        m_pathLayout->addWidget(button);
+        return button;
     };
 
     auto *icon = new QLabel;
     icon->setPixmap(locationIcon(url).pixmap(16, 16));
     m_pathLayout->addWidget(icon);
-    addArrow(QUrl());
+    m_pathLayout->addSpacing(3);
+    addCrumb(QString(), QUrl());
 
-    // Intermediate segments are links and the last is plain text
     const QList<Crumb> crumbs = crumbsFor(url);
     for (int i = 0; i < crumbs.size(); ++i) {
-        const Crumb &crumb = crumbs.at(i);
+        const QUrl target = crumbs.at(i).target;
+        Aero::CrumbButton *button = addCrumb(crumbs.at(i).label, target);
 
-        if (i > 0)
-            addArrow(crumbs.at(i - 1).target);
-
+        // The last one is the folder on show, which Win7 opens again
         const bool isLast = (i == crumbs.size() - 1);
-        if (isLast) {
-            m_pathLayout->addWidget(Aero::label(crumb.label));
-            continue;
-        }
-
-        auto *link = new Aero::LinkLabel(crumb.label);
-        link->setColors(Aero::Palette::Text, Aero::Palette::CrumbHover);
-        link->setUnderlineOnHover(true);
-        const QUrl target = crumb.target;
-        connect(link, &Aero::LinkLabel::clicked, this,
-                [this, target] { navigateTo(target); });
-        m_pathLayout->addWidget(link);
+        connect(button, &Aero::CrumbButton::clicked, this, [this, target, isLast] {
+            if (isLast)
+                refresh();
+            else
+                navigateTo(target);
+        });
     }
-
-    // Win7 ends the trail with one more arrow, which drops the folders
-    // inside the one on show
-    if (!crumbs.isEmpty())
-        addArrow(crumbs.last().target);
 
     m_pathLayout->addStretch();
 }
 
-void MainWindow::showCrumbMenu(QLabel *arrow)
+void MainWindow::showCrumbMenu(Aero::CrumbButton *crumb, const QUrl &parent)
 {
-    const QUrl parent = m_crumbArrows.value(arrow);
     QMenu menu(this);
 
     if (!parent.isValid()) {
@@ -1730,9 +1846,17 @@ void MainWindow::showCrumbMenu(QLabel *arrow)
         }
     }
 
-    if (menu.isEmpty())
+    if (menu.isEmpty()) {
+        crumb->setMenuOpen(false);
         return;
-    menu.exec(arrow->mapToGlobal(QPoint(0, arrow->height())));
+    }
+
+    // Choosing something rebuilds the trail, which deletes the crumb
+    const QPointer<Aero::CrumbButton> guard(crumb);
+    crumb->setMenuOpen(true);
+    menu.exec(crumb->menuPosition());
+    if (guard)
+        guard->setMenuOpen(false);
 }
 
 QWidget *MainWindow::buildCommandBar()
@@ -1747,6 +1871,7 @@ QWidget *MainWindow::buildCommandBar()
     menu->addAction(m_actPaste);
     menu->addSeparator();
     menu->addAction(m_actUndo);
+    menu->addAction(m_actRedo);
     menu->addSeparator();
     menu->addAction(m_actRename);
     menu->addAction(m_actDelete);
@@ -1957,7 +2082,8 @@ void MainWindow::rebuildContextualCommands()
             KFileItemListProperties(KFileItemList(items)));
         m_itemActions->addActionsTo(&menu);
         if (menu.isEmpty())
-            m_details->showMessage(tr("No sharing services are installed."));
+            MessageBoxes::showInformation(this, tr("File Sharing"),
+                                          tr("No sharing services are installed."));
         else
             menu.exec(QCursor::pos());
     });
@@ -2176,12 +2302,6 @@ QWidget *MainWindow::buildBody()
         for (QAction *action : m_groupGroup->actions())
             action->setChecked(action->data().toInt() == column);
     });
-    connect(&FileOps::GLOBAL_RENAME_CONTEXT, &FileOps::GlobalRenameContext::finishRename,
-            this, [this](const QUrl &newUrl) {
-        selectRenamed({newUrl});
-    });
-    connect(&FileOps::GLOBAL_RENAME_CONTEXT, &FileOps::GlobalRenameContext::finishRenameBatch,
-            this, &MainWindow::selectRenamed);
     connect(m_model, &DirectoryModel::itemsRenamed,
             this, &MainWindow::selectRenamedIfListed);
 
@@ -2310,8 +2430,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         m_altAlone = false;
     }
 
-    // Crumb links consume their own clicks below, so only the empty space, the
-    // leading icon and the current segment reach here
+    // The crumbs take their own clicks, so only the empty space and the leading
+    // icon reach here
     if (watched == m_pathBox && event->type() == QEvent::MouseButtonPress) {
         beginPathEdit();
         return true;
@@ -2386,7 +2506,9 @@ void MainWindow::showLocation(const QUrl &url)
         m_loading = false;
         m_loadingTimer->stop();
         stopPathProgress();
+        updateRefreshButton();
         m_stack->setCurrentWidget(m_computerView);
+        m_lastOpenedUrl = url;
 
         // Win7 opens this page in tiles, so it falls back to its own mode
         // rather than the global default
@@ -2399,8 +2521,10 @@ void MainWindow::showLocation(const QUrl &url)
         m_loading = false;
         m_loadingTimer->stop();
         stopPathProgress();
+        updateRefreshButton();
         m_stack->setCurrentWidget(m_controlPanelView);
         m_controlPanelView->showPath(Locations::controlPanelPage(url));
+        m_lastOpenedUrl = url;
     } else {
         m_stack->setCurrentWidget(m_listPage);
         m_model->setUrl(url);
@@ -2421,7 +2545,10 @@ void MainWindow::showLocation(const QUrl &url)
     if (Locations::isSearch(url)) {
         QSignalBlocker blocker(m_searchBox);
         m_searchBox->setText(Locations::searchTerm(url));
-        m_model->setNameFilter(QString());
+        // The worker only knows names, so the filters are applied to what it
+        // finds
+        const SearchQuery typed(Locations::searchTerm(url));
+        m_model->setSearch(typed.withoutText());
     } else {
         m_searchBox->clear();
     }
@@ -2457,6 +2584,12 @@ void MainWindow::navigateTo(const QUrl &url)
         return;   // no sound and no history entry for navigating nowhere
     }
 
+    if (refuseMissing(target)) {
+        // Whatever was going to be selected there
+        m_pendingSelection.clear();
+        return;
+    }
+
     // Asked for on the way in, so the window stays on the page it is on
     if (isDevicesAndPrinters(target) && !ControlPanel::deviceManagerInstalled()) {
         MessageBoxes::showError(this, tr("Devices and Printers"),
@@ -2481,6 +2614,11 @@ void MainWindow::goBack()
 {
     if (m_historyIndex <= 0)
         return;
+    const QUrl target = m_history.at(m_historyIndex - 1);
+    if (refuseMissing(target)) {
+        forgetLocation(target);
+        return;
+    }
     m_navSound.play();
     --m_historyIndex;
     showLocation(m_history.at(m_historyIndex));
@@ -2491,6 +2629,11 @@ void MainWindow::goForward()
 {
     if (m_historyIndex >= m_history.size() - 1)
         return;
+    const QUrl target = m_history.at(m_historyIndex + 1);
+    if (refuseMissing(target)) {
+        forgetLocation(target);
+        return;
+    }
     m_navSound.play();
     ++m_historyIndex;
     showLocation(m_history.at(m_historyIndex));
@@ -2565,6 +2708,64 @@ void MainWindow::refresh()
     m_places->refresh();
 }
 
+bool MainWindow::refuseMissing(const QUrl &url)
+{
+    if (!isMissing(url))
+        return false;
+    AccessDialogs::showLocationMissing(this, displayPath(url));
+    return true;
+}
+
+void MainWindow::forgetLocation(const QUrl &url)
+{
+    QList<QUrl> kept;
+    int index = -1;
+    for (int i = 0; i < m_history.size(); ++i) {
+        const QUrl entry = m_history.at(i);
+        const bool forgotten = entry.matches(url, QUrl::StripTrailingSlash);
+        // The entries either side can be the same folder, which would leave
+        // Back a step that goes nowhere
+        const bool repeated = !kept.isEmpty() && kept.last() == entry;
+        if (!forgotten && !repeated)
+            kept.append(entry);
+
+        // The entry on show, or the one before it when that is forgotten
+        if (i <= m_historyIndex)
+            index = kept.size() - 1;
+    }
+
+    // Nothing before it, so the one after
+    if (index < 0 && !kept.isEmpty())
+        index = 0;
+
+    m_history = kept;
+    m_historyIndex = index;
+    updateNavButtons();
+}
+
+void MainWindow::leaveFailedLocation(const QUrl &failed)
+{
+    m_pendingSelection.clear();
+    forgetLocation(failed);
+
+    // Going back to a folder that failed came from the entry after it
+    const int next = m_historyIndex + 1;
+    if (next < m_history.size() && m_history.at(next) == m_lastOpenedUrl
+        && currentUrl() != m_lastOpenedUrl)
+        m_historyIndex = next;
+
+    // One message is enough when the folder before it is gone as well
+    while (!m_history.isEmpty() && isMissing(currentUrl()))
+        forgetLocation(currentUrl());
+
+    // A window that opened on the failed folder has nothing to go back to
+    if (m_history.isEmpty())
+        pushHistory(locationForMode(Locations::computer()));
+
+    showLocation(currentUrl());
+    updateNavButtons();
+}
+
 void MainWindow::pushHistory(const QUrl &url)
 {
     // Navigating to the current location again must not grow the history
@@ -2619,8 +2820,9 @@ void MainWindow::startSearch()
     // nothing about what to install, and the filter typing applied is still in
     // place so declining leaves the folder narrowed rather than empty
     if (!KProtocolInfo::isKnownProtocol(QStringLiteral("filenamesearch"))) {
-        m_details->showMessage(tr("Searching subfolders needs kio-extras. "
-                                  "Showing matches in this folder only."));
+        MessageBoxes::showWarning(this, tr("Search"),
+                                  tr("Searching subfolders needs kio-extras."),
+                                  tr("Showing matches in this folder only."));
         return;
     }
 
@@ -2632,6 +2834,9 @@ void MainWindow::openNewWindow(const QUrl &url)
     QUrl target = url;
     if (!target.isValid())
         target = Locations::computer();
+
+    if (refuseMissing(target))
+        return;
 
     // The delete on close flag set in the constructor owns this
     auto *window = new MainWindow(target);
@@ -2647,7 +2852,8 @@ void MainWindow::showMountDialog()
 void MainWindow::openSystemApplication(const QStringList &desktopNames)
 {
     if (!FileOps::openApplication(desktopNames, this))
-        m_details->showMessage(tr("The program for this is not installed."));
+        MessageBoxes::showError(this, MessageBoxes::explorerTitle(),
+                                tr("The program for this is not installed."));
 }
 
 void MainWindow::showAboutDialog()
@@ -2795,6 +3001,12 @@ void MainWindow::updateListMessage()
         return;
     }
 
+    // It may well have something in it
+    if (m_loadStopped) {
+        m_fileView->setStatusMessage(tr("Loading was stopped. Press F5 to try again."));
+        return;
+    }
+
     // An empty search result says something different from an empty folder
     const bool searching = Locations::isSearch(currentUrl())
                         || !m_searchBox->text().isEmpty();
@@ -2811,7 +3023,7 @@ void MainWindow::updateDetailsPane()
         if (selected.isValid())
             m_details->showDrive(selected);
         else
-            m_details->showFolderSummary(m_computerView->deviceCount());
+            m_details->showComputer();
         return;
     }
 
@@ -2935,6 +3147,7 @@ void MainWindow::updateActionStates()
         && Locations::controlPanelPage(currentUrl()).isEmpty();
     m_actUp->setEnabled(!isComputerView() && !controlPanelHome);
     m_actUndo->setEnabled(FileOps::isUndoAvailable());
+    m_actRedo->setEnabled(FileOps::isRedoAvailable());
 
     if (m_actGoControlPanel) {
         const bool turnedOff = Settings::appMode() == Settings::AppMode::ExplorerOnly;
@@ -3056,7 +3269,7 @@ void MainWindow::openAsAdministrator()
 {
     const QString failure = openFolderAsAdministrator(operationFolder());
     if (!failure.isEmpty())
-        m_details->showMessage(failure);
+        MessageBoxes::showError(this, tr("Administrator"), failure);
 }
 
 QString MainWindow::openFolderAsAdministrator(const QUrl &folder)
@@ -3078,14 +3291,32 @@ QString MainWindow::openFolderAsAdministrator(const QUrl &folder)
     return {};
 }
 
-void MainWindow::reportListingFailure(int error, const QUrl &url)
+void MainWindow::reportListingFailure(int error, const QString &message,
+                                      const QUrl &folder)
 {
-    // Anything else is already in the details pane in KIO's own words
-    if (!AccessDialogs::isPermissionError(error))
+    // Turning down a password prompt is not a failure
+    if (error == KIO::ERR_USER_CANCELED)
         return;
 
-    const QUrl folder = url.isValid() ? url : currentUrl();
-    const QString path = displayPath(folder);
+    // A search is named after the folder it was looking through
+    QString path = displayPath(folder);
+    if (Locations::isSearch(folder))
+        path = displayPath(Locations::searchFolder(folder));
+
+    if (error == KIO::ERR_DOES_NOT_EXIST) {
+        AccessDialogs::showLocationMissing(this, path);
+        return;
+    }
+    if (error == KIO::ERR_IS_FILE) {
+        AccessDialogs::showLocationUnavailable(this, path,
+                                               tr("The directory name is invalid."));
+        return;
+    }
+    // Anything else is explained in KIO's own words
+    if (!AccessDialogs::isPermissionError(error)) {
+        AccessDialogs::showLocationUnavailable(this, path, message);
+        return;
+    }
 
     // Only where elevation could change the answer, an elevated view having
     // nothing above it and a server refusing on its own account, so both of
@@ -3348,7 +3579,9 @@ void MainWindow::buildSendToMenu(QMenu *menu)
         menu->addAction(Aero::themeIcon({"application-zip", "package-x-generic"}),
                         tr("Compressed (zipped) folder"), this, [this, urls] {
             if (!FileOps::compress(urls, this))
-                m_details->showMessage(tr("Creating an archive needs Ark."));
+                MessageBoxes::showError(this, tr("Compressed (zipped) Folders"),
+                                        tr("Creating an archive needs Ark."),
+                                        tr("Install it and try again."));
         });
         menu->addSeparator();
     }
@@ -3502,11 +3735,15 @@ void MainWindow::applyRename(const QUrl &url, const QString &newName)
         return item.url() == url;
     });
 
+    const auto finished = [this](const QList<QUrl> &urls) {
+        selectRenamed(urls);
+    };
+
     bool renamed = false;
     if (batch.size() > 1 && sameBatch)
-        renamed = FileOps::renameBatch(batch, newName, this);
+        renamed = FileOps::renameBatch(batch, newName, this, finished);
     else
-        renamed = FileOps::rename(url, newName, this);
+        renamed = FileOps::rename(url, newName, this, finished);
 
     if (!renamed)
         m_fileView->selectUrl(url);

@@ -48,6 +48,8 @@ add_executable(explorer
     src/aero/arrows.cpp
     src/aero/capacitybar.cpp
     src/aero/icons.cpp
+    src/aero/crumbbutton.cpp
+    src/aero/glass.cpp
     src/aero/listview.cpp
     src/aero/sounds.cpp
     src/aero/buttons.cpp
@@ -65,8 +67,12 @@ add_executable(explorer
     src/model/ComputerModel.cpp
     src/model/DirectoryModel.cpp
     src/model/DriveLabel.cpp
+    src/model/ComputerInfo.cpp
+    src/model/FileNames.cpp
     src/model/FileOps.cpp
     src/model/GroupingProxy.cpp
+    src/model/SearchQuery.cpp
+    src/model/TypedAddress.cpp
     src/ui/ComputerView.cpp
     src/ui/FileProgressDialog.cpp
     src/ui/FileView.cpp
@@ -78,6 +84,7 @@ add_executable(explorer
     src/ui/MainWindow.cpp
     src/ui/NavigationPane.cpp
     src/ui/PreviewPane.cpp
+    src/ui/SummaryPane.cpp
     src/ui/DetailsPane.cpp
 
     # The Control Panel, shown inside Explorer's windows as Win7's is, with
@@ -128,7 +135,6 @@ add_executable(explorer
     src/ui/control/EaseIcons.cpp
     src/ui/control/FontIcon.cpp
     src/ui/control/ListTable.cpp
-    src/ui/control/SummaryPane.cpp
     src/model/control/FontList.cpp
     src/ui/control/pages/InstalledUpdatesPage.cpp
     src/ui/control/pages/LinuxUpdatePage.cpp
@@ -234,3 +240,10 @@ install(CODE [[
     file(CREATE_LINK ../linux-explorer-update-tray.service
          "${wants}/linux-explorer-update-tray.service" SYMBOLIC)
 ]])
+
+# Off unless asked for, so that installing never needs them
+option(EXPLORER_TESTS "Build the automated tests" OFF)
+if(EXPLORER_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

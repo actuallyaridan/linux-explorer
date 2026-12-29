@@ -14,9 +14,10 @@ class QLabel;
 class QListView;
 class QToolButton;
 
+class SummaryPane;
+
 namespace ControlPanel {
 
-class SummaryPane;
 
 // The "Programs and Features" detail page, a Linux-flavoured take on the
 // Windows 7 "Uninstall or change a program" screen

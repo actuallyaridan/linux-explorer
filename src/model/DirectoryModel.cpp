@@ -1,5 +1,6 @@
 #include "DirectoryModel.h"
 #include "Branding.h"
+#include "FileNames.h"
 #include "Settings.h"
 #include "aero/palette.h"
 
@@ -48,19 +49,6 @@ const QList<int> &defaultColumns()
         DirectoryModel::Type,
     };
     return columns;
-}
-
-// KIO's own date column prefers a relative wording, which is useless in a
-// column where the point is comparing rows, and the system locale is used
-// rather than the default since the two disagree over how a date is written
-QString formatTimestamp(const QDateTime &when)
-{
-    if (!when.isValid())
-        return {};
-    const QLocale locale = QLocale::system();
-    return locale.toString(when.date(), QLocale::ShortFormat)
-         + QLatin1Char(' ')
-         + locale.toString(when.time(), QLocale::ShortFormat);
 }
 
 } // namespace
@@ -122,7 +110,22 @@ public:
     {
         if (isHiddenSystemFolder(sourceRow, sourceParent))
             return false;
-        return KDirSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent);
+        if (!m_searching)
+            return true;
+
+        auto *dirModel = qobject_cast<KDirModel *>(sourceModel());
+        const QModelIndex name =
+            dirModel->index(sourceRow, KDirModel::Name, sourceParent);
+        return m_search.matches(dirModel->itemForIndex(name));
+    }
+
+    void setSearch(const SearchQuery &query)
+    {
+        // Qt wants to know before the filter changes as well as after
+        beginFilterChange();
+        m_search = query;
+        m_searching = !query.text().isEmpty() || query.hasFilters();
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
     }
 
     // Folders go before files here, since the base class does that inside
@@ -199,7 +202,7 @@ public:
         if (role == Qt::DisplayRole && !item.isNull()) {
             switch (column) {
             case DirectoryModel::ModifiedTime:
-                return formatTimestamp(item.time(KFileItem::ModificationTime));
+                return FileNames::timestampText(item.time(KFileItem::ModificationTime));
 
             // Blank for folders, as in Win7, since the model reports only the
             // directory's own size and the real figure needs a tree walk
@@ -286,7 +289,7 @@ private:
         lines << displayName(item);
         if (!item.mimeComment().isEmpty())
             lines << QStringLiteral("Type: %1").arg(item.mimeComment());
-        const QString when = formatTimestamp(item.time(KFileItem::ModificationTime));
+        const QString when = FileNames::timestampText(item.time(KFileItem::ModificationTime));
         if (!when.isEmpty())
             lines << QStringLiteral("Date modified: %1").arg(when);
         if (!item.isDir())
@@ -337,7 +340,7 @@ private:
             || iconName == QLatin1String("folder");
         if (!plainFolder)
             return false;
-        if (!item.url().isLocalFile() || item.isSlow())
+        if (!item.url().isLocalFile() || item.isOnRemoteStorage())
             return false;
 
         // Asked once per folder rather than on every repaint, which would
@@ -397,6 +400,8 @@ private:
     }
 
     QList<int> m_columns;
+    SearchQuery m_search;
+    bool m_searching = false;
     QSet<QUrl> m_cutUrls;
     mutable QHash<QString, QIcon> m_fadedIcons;
     QIcon m_nonEmptyFolderIcon;
@@ -413,10 +418,6 @@ DirectoryModel::DirectoryModel(QObject *parent)
     // Win7 ignores case when sorting
     m_proxy->setSortCaseSensitivity(Qt::CaseInsensitive);
     m_proxy->sort(KDirModel::Name, Qt::AscendingOrder);
-
-    // Name column only, the default matching sizes and dates as well
-    m_proxy->setFilterKeyColumn(KDirModel::Name);
-    m_proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
 
     // The model disables drops by default, and this only advertises the rows
     // as targets, the drop itself belonging to the view
@@ -483,6 +484,11 @@ void DirectoryModel::refresh()
     const QUrl current = url();
     if (current.isValid())
         m_dirModel->openUrl(current, KDirModel::Reload);
+}
+
+void DirectoryModel::stop()
+{
+    m_dirModel->dirLister()->stop();
 }
 
 void DirectoryModel::setShowHiddenFiles(bool show)
@@ -570,9 +576,9 @@ void DirectoryModel::refreshDisplayNames()
     m_proxy->invalidate();
 }
 
-void DirectoryModel::setNameFilter(const QString &pattern)
+void DirectoryModel::setSearch(const SearchQuery &query)
 {
-    m_proxy->setFilterFixedString(pattern);
+    m_proxy->setSearch(query);
 }
 
 KFileItem DirectoryModel::itemForIndex(const QModelIndex &proxyIndex) const

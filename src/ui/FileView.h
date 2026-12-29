@@ -81,6 +81,13 @@ public:
     // the desktop's global setting rather than this application's
     void setSingleClickToOpen(bool single);
 
+    // Holds the previews back while a folder is read, the list being out of
+    // sight until then. KDE's preview generator asks where each new file is on
+    // screen, which had everything laid out again for every few files that
+    // arrived and took seconds in a big folder. The model says when it starts
+    // and finishes, but not when it is stopped
+    void setLoading(bool loading);
+
 Q_SIGNALS:
     // The index is into the flat listing, never the grouping proxy
     void activated(const QModelIndex &index);
@@ -123,6 +130,7 @@ private:
     // Shared, so the two views cannot answer different gestures
     void bindActivation(QAbstractItemView *view);
     void applyMode();
+    void applyPreviews();
     void configureColumns();
     void showHeaderMenu(const QPoint &pos);
     void repositionMessage();
@@ -147,6 +155,8 @@ private:
     QLabel *m_message = nullptr;
 
     // One per view, a generator attaching to a single view
+    // See setLoading()
+    bool m_loading = false;
     KFilePreviewGenerator *m_detailsPreviews = nullptr;
     KFilePreviewGenerator *m_iconPreviews = nullptr;
 
