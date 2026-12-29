@@ -26,6 +26,8 @@ const QString AurUnit = QStringLiteral("linux-update-aur");
 
 // How many lines of output we keep for the error message
 const int TailLines = 40;
+// Checks in a row that have to find an update gone before it counts as killed
+const int UnitGoneLimit = 3;
 
 // Package names and versions are checked before they can reach a privileged
 // pacman or yay command, so a crafted "name old -> new" line can never
@@ -752,6 +754,7 @@ void PacmanBackend::followJob()
             QString::fromUtf8(query->readAllStandardOutput()).trimmed();
         query->deleteLater();
         m_ticksSinceUnitCheck = 0;
+        m_unitGoneChecks = 0;
         m_followTimer.start();
         readLog();
     });
@@ -879,6 +882,10 @@ void PacmanBackend::handleLogLine(const QString &line)
 
 // If the unit is gone but never wrote its exit line, it was killed (by a
 // reboot, a crash, or systemctl stop). Checked every few seconds only
+//
+// One "no" is not enough. Updating a package with systemd files of its own,
+// Explorer included, restarts systemd in the middle of the update, and for a
+// moment it can't tell what is running
 void PacmanBackend::checkUnitStillRunning()
 {
     ++m_ticksSinceUnitCheck;
@@ -897,7 +904,14 @@ void PacmanBackend::checkUnitStillRunning()
             [this, query](int exitCode, QProcess::ExitStatus) {
         query->deleteLater();
         m_unitCheckRunning = false;
-        if (exitCode == 0 || !m_followTimer.isActive())
+        if (!m_followTimer.isActive())
+            return;
+        if (exitCode == 0) {
+            m_unitGoneChecks = 0;
+            return;
+        }
+        ++m_unitGoneChecks;
+        if (m_unitGoneChecks < UnitGoneLimit)
             return;
         // One last read, in case the exit line arrived meanwhile
         readLog();

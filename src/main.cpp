@@ -141,7 +141,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("explorer");
     // Explorer's own sounds follow the Sound window's scheme
     Aero::setSoundResolver(ControlPanel::explorerSoundFile);
-    app.setApplicationVersion(QStringLiteral("3.1"));
+    app.setApplicationVersion(QStringLiteral("3.1.1"));
 
     // A decoration theme's exception list matches on the window class, which on
     // Wayland is the app id and is read from this as each window is created.

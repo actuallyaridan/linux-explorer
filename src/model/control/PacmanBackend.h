@@ -87,6 +87,8 @@ private:
     QStringList m_pendingAur;
     QTimer m_followTimer;
     int m_ticksSinceUnitCheck = 0;
+    // How many checks in a row found the unit gone
+    int m_unitGoneChecks = 0;
     // Updates in this whole install, and how many came before the current step
     int m_progressTotal = 0;
     int m_progressOffset = 0;
